@@ -48,6 +48,7 @@ arm.set_velocity_kis([0.008] * 5 + [0.0, 0.0])
 | 方法 | V1（索引 0–4） | V2（索引 5–6） |
 | --- | --- | --- |
 | `set_position_kps(kps)` | 写入位置环 Kp 寄存器 | 缓存位置 Kp，在后续 PTM 目标帧或心跳中发送 |
+| `set_position_kds(kds)` | 无对应接口（跳过） | 缓存位置 Kd，在后续 PTM 目标帧或心跳中发送 |
 | `set_velocity_kps(kps)` | 写入速度环 Kp 寄存器 | 无操作；PTM 帧不包含速度环 Kp |
 | `set_velocity_kis(kis)` | 写入速度环 Ki 寄存器 | 无操作；PTM 帧不包含速度环 Ki |
 
@@ -58,8 +59,8 @@ V2 的 `velocity_kp`、`velocity_ki` 属性均返回 `0.0`，不表示设置已�
 
 | 参数 | SDK 初始值 | 协议编码范围 | 说明 |
 | --- | --- | --- | --- |
-| 位置 Kp | 4.0 | [0, 250] | 可通过 `set_position_kps()` 修改 |
-| 位置 Kd | 15.0 | [0, 50] | 当前无公开设置方法 |
+| 位置 Kp | 15.0 | [0, 250] | 可通过 `set_position_kps()` 修改 |
+| 位置 Kd | 4.0 | [0, 50] | 可通过 `set_position_kds()` / `MotorV2.set_position_kd()` 修改 |
 | 速度前馈 | 0.0 rad/s | [-10, 10] rad/s | 与 `set_velocities()` 独立，默认关闭 |
 | 力矩前馈 | 0.0 Nm | [-50, 50] Nm | 底层 `MotorV2.set_torque_ref(torque)` 缓存；整臂无对应设置方法 |
 | 目标角度 | 当前角度 | [-12.5, 12.5] rad | 整臂运动仍受 URDF 关节限位约束 |
@@ -68,6 +69,19 @@ PTM 目标角度编码为 16 位，其余参数为 12 位。编码时按协议�
 不能把编码范围用作机械限位或把缓存值视为电机执行确认。
 底层 `MotorV2` 在 `linkerbot_arm.arm.p7` 中导出；驱动模式初始化方法为
 `ensure_ptm_mode(timeout_s=0.2)`，正常使用 `P7` 时由构造流程调用。
+
+### V2 电流环临时补丁（可移除）
+
+使能前，`P7` 可对关节 5–6（电机 ID 56/57 或 66/67）核对 Flash 电流环参数
+`0x0C`–`0x0F`（Id/Iq 的 Kp/Ki，与上表 PTM 位置 Kp/Kd 无关）。不符则写入目标值并保存。
+
+| 开关 | 说明 |
+| --- | --- |
+| `P7(..., apply_v2_current_loop_patch=True/False)` | 显式开关；`None` 时看环境变量 |
+| `LINKERBOT_P7_V2_CURRENT_LOOP_PATCH` | 默认开启；设为 `0`/`false`/`off` 关闭 |
+
+实现位于 `linkerbot_arm.arm.p7.v2_current_loop_patch`。关闭开关或删除该模块及其在
+`P7._ensure_v2_current_loop_patch` 中的调用点即可完整移除补丁。
 
 ### move_l 参数速查
 

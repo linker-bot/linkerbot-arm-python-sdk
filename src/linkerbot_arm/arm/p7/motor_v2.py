@@ -60,12 +60,12 @@ _KP_POS_MIN, _KP_POS_MAX = 0.0, 250.0
 _KD_POS_MIN, _KD_POS_MAX = 0.0, 50.0
 _TORQUE_MIN, _TORQUE_MAX = -50.0, +50.0
 
-# Default position-loop gains carried in every P-T-M control frame. Values
-# are the manufacturer's recommended starting point; callers may override
-# via set_position_kp (Kd stays at the default unless set_position_kd is
-# added later).
-_DEFAULT_KP_POS = 4
-_DEFAULT_KD_POS = 15
+# Default position-loop gains carried in every P-T-M control frame (including
+# the first command and idle heartbeats). Field-tuned hold values; callers may
+# override via set_position_kp / set_position_kd (teleop: hardware_p7.yaml
+# v2_position_kp / v2_position_kd).
+_DEFAULT_KP_POS = 15
+_DEFAULT_KD_POS = 4
 
 # P-T-M V_ref magnitude (rad/s). Sign follows command Δθ (same direction as
 # motion). 0.0 disables velocity feedforward. Clamped to [_V_MIN, _V_MAX].
@@ -225,6 +225,10 @@ class MotorV2:
     @property
     def position_kp(self) -> float:
         return self._position_kp
+
+    @property
+    def position_kd(self) -> float:
+        return self._position_kd
 
     @property
     def velocity_kp(self) -> float:
@@ -493,6 +497,9 @@ class MotorV2:
 
     def set_position_kp(self, kp: float) -> None:
         self._position_kp = kp
+
+    def set_position_kd(self, kd: float) -> None:
+        self._position_kd = kd
 
     def set_velocity_kp(self, kp: float) -> None:
         # No-op: P-T-M control frames do not carry velocity-loop Kp.

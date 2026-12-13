@@ -42,12 +42,17 @@ def connection(request):
     try:
         yield create
     finally:
-        for adapter in adapters:
-            adapter.stop()
-            assert not adapter._recv_thread.is_alive()
-            assert not adapter._tx.get_health().running
-        for peer in peers:
-            peer.shutdown()
+        try:
+            for adapter in adapters:
+                adapter.stop()
+                # Transport signals callback exit before Python finishes the
+                # thread bootstrap. Join that final Windows scheduling window.
+                adapter._recv_thread.join(timeout=1.0)
+                assert not adapter._recv_thread.is_alive()
+                assert not adapter._tx.get_health().running
+        finally:
+            for peer in peers:
+                peer.shutdown()
 
 
 WRITE_CASES = [

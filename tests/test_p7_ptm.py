@@ -24,7 +24,7 @@ def ptm_velocity(frame):
 @pytest.mark.parametrize(
     "angle,velocity,kp,kd,torque,payload",
     [
-        (0.0, 0.0, 4.0, 15.0, 0.0, "80008000424cc800"),
+        (0.0, 0.0, 15.0, 4.0, 0.0, "80008000f6148800"),
         (-12.5, -10.0, 0.0, 0.0, -50.0, "0000000000000000"),
         (12.5, 10.0, 250.0, 50.0, 50.0, "ffffffffffffffff"),
         (-20.0, -20.0, -1.0, -1.0, -60.0, "0000000000000000"),
@@ -34,7 +34,7 @@ def ptm_velocity(frame):
 def test_ptm_golden_frames(angle, velocity, kp, kd, torque, payload):
     motor = MotorV2(66, FakeDispatcher())
     motor.set_position_kp(kp)
-    motor._position_kd = kd
+    motor.set_position_kd(kd)
     motor.set_torque_ref(torque)
     assert motor._build_ptm_frame(angle, velocity) == bytes.fromhex(payload)
 
@@ -47,7 +47,7 @@ def test_profile_and_velocity_loop_settings_do_not_become_ptm_feedforward():
     motor.set_velocity_kp(200.0)
     motor.set_velocity_ki(0.04)
     motor.set_angle(0.0)
-    assert bytes(dispatcher.sent[-1].data) == bytes.fromhex("80008000424cc800")
+    assert bytes(dispatcher.sent[-1].data) == bytes.fromhex("80008000f6148800")
     assert motor.control_velocity.velocity == 50.0
     assert motor.control_acceleration.acceleration == 50.0
     assert motor.velocity_kp == motor.velocity_ki == 0.0

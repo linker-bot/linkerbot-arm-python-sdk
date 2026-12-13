@@ -96,38 +96,50 @@ def point_duration(arm, target):
 
 
 def _point_target_interval(
-    previous, target, velocities, speeds, accelerations, elapsed
+    previous, target, velocities, speeds, accelerations, elapsed, *, decelerations=None
 ):
     """Find a shared interval that keeps an unchanged joint waypoint admissible.
 
     For a displacement d and previous signed velocity v, the next sample has
-    velocity d / dt. Both |d / dt| <= speed and |d / dt - v| <= a * dt must hold.
+    velocity d / dt. Both the speed and signed velocity change must fit the
+    profile. Optional independent braking preserves the symmetric default.
     Deceleration can exclude an interval between two roots; after a scheduling
     stall, wait past that interval rather than dropping or changing the point.
     """
-    if elapsed > 0 and all(
-        abs((goal - start) / elapsed) <= speed + 1e-12
-        and abs((goal - start) / elapsed - velocity) <= (acceleration + 1e-9) * elapsed
-        for start, goal, velocity, speed, acceleration in zip(
-            previous, target, velocities, speeds, accelerations
-        )
+    braking = accelerations if decelerations is None else decelerations
+    valid = elapsed > 0
+    for start, goal, velocity, speed, acceleration, deceleration in zip(
+        previous, target, velocities, speeds, accelerations, braking
     ):
+        if not valid:
+            break
+        following = (goal - start) / elapsed
+        bound = acceleration if abs(following) > abs(velocity) else deceleration
+        if following * velocity < 0:
+            bound = min(acceleration, deceleration)
+        valid = (
+            abs(following) <= speed + 1e-12
+            and abs(following - velocity) <= (bound + 1e-9) * elapsed
+        )
+    if valid:
         # Roundoff at a deceleration root must not turn a valid nominal cycle
         # into a long wait across the quadratic's excluded interval.
         return elapsed
     interval = elapsed
     gaps = []
-    for start, goal, velocity, speed, acceleration in zip(
-        previous, target, velocities, speeds, accelerations
+    for start, goal, velocity, speed, acceleration, deceleration in zip(
+        previous, target, velocities, speeds, accelerations, braking
     ):
         delta = goal - start
         distance = abs(delta)
         if distance == 0:
-            interval = max(interval, abs(velocity) / acceleration)
+            interval = max(interval, abs(velocity) / deceleration)
             continue
         if speed <= 0:
             raise StateError("Nonzero motion requires positive control velocity")
         velocity = math.copysign(1.0, delta) * velocity
+        if velocity < 0:
+            acceleration = min(acceleration, deceleration)
         root = math.sqrt(velocity * velocity + 4 * acceleration * distance)
         ramp = (
             2 * distance / (root + velocity)
@@ -135,16 +147,16 @@ def _point_target_interval(
             else (root - velocity) / (2 * acceleration)
         )
         interval = max(interval, distance / speed, ramp)
-        discriminant = velocity * velocity - 4 * acceleration * distance
+        discriminant = velocity * velocity - 4 * deceleration * distance
         if velocity > 0 and discriminant > 0:
             root = math.sqrt(discriminant)
             gaps.append(
                 (
                     2 * distance / (velocity + root),
-                    (velocity + root) / (2 * acceleration),
+                    (velocity + root) / (2 * deceleration),
                     distance,
                     velocity,
-                    acceleration,
+                    deceleration,
                 )
             )
     # Increasing the shared interval can enter another joint's excluded range.
