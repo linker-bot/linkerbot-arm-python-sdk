@@ -19,11 +19,11 @@ on:
         type: boolean
         default: false
       transport_ref:
-        description: linkerbot-transport branch, tag or commit (empty uses dependency_ref/main)
+        description: Transport ref (empty uses snapshot; schedule uses main)
         type: string
         default: ""
       hand_ref:
-        description: linkerbot-hand-python-sdk branch, tag or commit (empty uses dependency_ref/main)
+        description: Hand ref (empty uses snapshot; schedule uses main)
         type: string
         default: ""
       ros_ref:
@@ -51,6 +51,28 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
+  dependencies:
+    name: Resolve supported dependency revisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      refs: ${{ steps.refs.outputs.refs }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read immutable compatibility snapshots
+        id: refs
+        run: |
+          python3 - <<'PYREFS'
+          import json
+          import os
+          from pathlib import Path
+          refs = json.loads(Path(".github/ci-dependencies.json").read_text())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("refs=" + json.dumps(refs) + "\n")
+          PYREFS
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -86,6 +108,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: dependencies
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -102,7 +125,7 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || env.CI_DEPENDENCY_REF }}
+          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -140,6 +163,7 @@ jobs:
 
   test-windows:
     name: Test (windows-latest, Python ${{ matrix.python }})
+    needs: dependencies
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -155,7 +179,7 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || env.CI_DEPENDENCY_REF }}
+          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: mamba-org/setup-micromamba@v3
         with:
           environment-name: arm-ci
@@ -193,6 +217,7 @@ jobs:
 
   package:
     name: Build and install
+    needs: dependencies
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -204,7 +229,7 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || env.CI_DEPENDENCY_REF }}
+          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
@@ -238,6 +263,7 @@ jobs:
 
   resolve-integration:
     name: Resolve integration source revisions
+    needs: dependencies
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -249,13 +275,13 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || env.CI_DEPENDENCY_REF }}
+          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-hand-python-sdk
           path: .ci/hand
-          ref: ${{ inputs.hand_ref || env.CI_DEPENDENCY_REF }}
+          ref: ${{ inputs.hand_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).hand }}
       - name: Pin dependency revisions for all integration jobs
         id: revisions
         run: |
