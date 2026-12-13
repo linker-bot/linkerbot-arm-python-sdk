@@ -41,7 +41,7 @@ def arm():
     obj._kx = SimpleNamespace(
         get_joint_limits=lambda: [(-3, 3)] * 7,
         forward_kinematics=lambda _: Pose(x=0, y=0, z=0, rx=0, ry=0, rz=0),
-        plan_move_l=lambda *a, **k: [SimpleNamespace(angles=[0.01] * 7)],
+        plan_move_l=lambda *a, **k: [SimpleNamespace(angles=[1e-9] * 7)],
     )
     yield obj
     obj._motion_timer.cancel()
@@ -149,11 +149,12 @@ def test_mode_requires_disabled_and_partial_write_becomes_unknown(arm):
 
 
 @pytest.mark.parametrize("method", ["home", "move_j", "move_p"])
-def test_csp_does_not_pretend_to_provide_pp_motion(arm, method):
+def test_csp_point_motion_requires_configured_or_inline_limits(arm, method):
     arm.set_control_mode(ControlMode.CSP)
     arm._can_dispatcher.sent.clear()
+    arm.inverse_kinematics = lambda *a, **k: [0.1] * 7
     args = [] if method == "home" else [[0.1] * 7]
-    with pytest.raises(StateError, match="require PP"):
+    with pytest.raises(StateError, match="unknown"):
         getattr(arm, method)(*args)
     assert not frames(arm)
     arm._set_angles([0.01] * 7)
@@ -198,7 +199,7 @@ def test_snapshot_is_available_without_profiles_and_exposes_no_false_torque(arm)
 
 
 @pytest.mark.parametrize("mode", [ControlMode.PP, ControlMode.CSP])
-def test_linear_motion_accepts_small_acceleration_and_restores_deceleration(arm, mode):
+def test_linear_motion_keeps_small_acceleration_and_independent_deceleration(arm, mode):
     configure(arm)
     arm.set_control_mode(mode)
     arm.set_accelerations([0.0001] * 7)
@@ -215,8 +216,29 @@ def test_linear_motion_accepts_small_acceleration_and_restores_deceleration(arm,
     assert not arm.is_moving()
 
 
-def test_plan_failure_changes_no_profile_or_target(arm):
+@pytest.mark.parametrize("cached", [False, True])
+def test_csp_linear_motion_submits_only_positions_without_profile_setup(arm, cached):
+    arm.set_control_mode(ControlMode.CSP)
+    if cached:
+        arm.set_velocities([0.05] * 7)
+        arm.set_accelerations([0.1] * 7)
+        assert arm.get_control_acceleration()[0] > 0.1  # Real IQ24 rounding.
+    arm._can_dispatcher.sent.clear()
+    arm.move_l(Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0))
+    sent = frames(arm)
+    assert len(sent) == 7
+    assert all(frame[0] == 0x0A for _, frame in sent)
+    if not cached:
+        assert all(m._control_velocity is None for m in arm._motors)
+        assert all(m._control_deceleration is None for m in arm._motors)
+    assert not arm.is_moving()
+
+
+@pytest.mark.parametrize("mode", [ControlMode.PP, ControlMode.CSP])
+def test_plan_failure_changes_no_profile_or_target(arm, mode):
     configure(arm)
+    arm.set_control_mode(mode)
+    arm._can_dispatcher.sent.clear()
 
     def fail(*a, **k):
         raise RuntimeError("IK failed")
@@ -228,10 +250,14 @@ def test_plan_failure_changes_no_profile_or_target(arm):
     assert not arm.is_moving()
 
 
-def test_cancel_linear_motion_restores_profiles_and_stops_new_targets(arm, monkeypatch):
+@pytest.mark.parametrize("mode", [ControlMode.PP, ControlMode.CSP])
+def test_cancel_linear_motion_restores_profiles_and_stops_new_targets(
+    arm, monkeypatch, mode
+):
     configure(arm)
+    arm.set_control_mode(mode)
     arm._kx.plan_move_l = lambda *a, **k: [
-        SimpleNamespace(angles=[v] * 7) for v in (0.01, 0.02, 0.03)
+        SimpleNamespace(angles=[v] * 7) for v in (1e-7, 2e-7, 3e-7)
     ]
     saved = arm.get_control_acceleration(), arm.get_control_decelerations()
     submit = arm._set_angles
@@ -247,6 +273,18 @@ def test_cancel_linear_motion_restores_profiles_and_stops_new_targets(arm, monke
     assert len(seen) == 1
     assert arm.get_control_acceleration() == saved[0]
     assert arm.get_control_decelerations() == saved[1]
+    assert not arm.is_moving()
+
+
+def test_csp_linear_motion_checks_entire_plan_before_any_target(arm):
+    arm.set_control_mode(ControlMode.CSP)
+    arm._can_dispatcher.sent.clear()
+    arm._kx.plan_move_l = lambda *a, **k: [
+        SimpleNamespace(angles=[v] * 7) for v in (0.01, 4.0)
+    ]
+    with pytest.raises(ValidationError):
+        arm.move_l(Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0))
+    assert not frames(arm)
     assert not arm.is_moving()
 
 
@@ -276,27 +314,20 @@ def test_config_validation_happens_before_opening_can(monkeypatch):
         H75("left", "can0", motor_configs=[H75MotorConfig()])
 
 
-def test_restore_deceleration_even_when_acceleration_restore_fails(arm, monkeypatch):
+def test_pp_linear_motion_never_writes_or_restores_profiles(arm, monkeypatch):
     configure(arm)
-    old_deceleration = arm.get_control_decelerations()
-    set_acceleration = arm.set_accelerations
-    calls = 0
 
-    def fail_second(values):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise RuntimeError("acceleration restore failed")
-        set_acceleration(values)
+    def unexpected(*args, **kwargs):
+        pytest.fail("MoveL must preserve the configured drive profiles")
 
-    monkeypatch.setattr(arm, "set_accelerations", fail_second)
-    with pytest.raises(RuntimeError, match="acceleration restore failed"):
-        arm.move_l(Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0))
-    assert arm.get_control_decelerations() == old_deceleration
+    for name in ("set_velocities", "set_accelerations", "set_decelerations"):
+        monkeypatch.setattr(arm, name, unexpected)
+    arm.move_l(Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0))
+    assert all(payload[0] == 0x0A for _, payload in frames(arm))
     assert not arm.is_moving()
 
 
-def test_original_motion_failure_survives_deceleration_restore_failure(
+def test_original_motion_failure_has_no_deceleration_restore_side_effect(
     arm, monkeypatch, caplog
 ):
     configure(arm)
@@ -313,7 +344,7 @@ def test_original_motion_failure_survives_deceleration_restore_failure(
     with pytest.raises(RuntimeError) as exc:
         arm.move_l(Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0))
     assert exc.value is original
-    assert "deceleration restore failed" in caplog.text
+    assert "deceleration restore failed" not in caplog.text
     assert not arm.is_moving()
 
 

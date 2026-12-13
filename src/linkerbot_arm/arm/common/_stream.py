@@ -4,8 +4,11 @@ import logging
 import math
 import time
 
-from linkerbot_arm.arm.common._motion import validate_target
-from linkerbot_arm.exceptions import StateError
+from linkerbot_transport import SendOutcome
+
+from linkerbot_arm._transport.targets import TargetQueueMixin
+from linkerbot_arm.arm.common._motion import _point_target_interval, validate_target
+from linkerbot_arm.exceptions import CANError, StateError
 
 logger = logging.getLogger(__name__)
 WAYPOINT_INTERVAL = 0.01
@@ -86,6 +89,111 @@ def _read_limits(
     )
 
 
+def wait_target_delivery(arm):
+    """Wait outside the motion lock for the last built-in target batch.
+
+    Custom dispatchers retain their synchronous send contract. Cancellation
+    stops this wait but cannot retract frames already handed to the backend.
+    """
+    dispatcher = getattr(arm, "_can_dispatcher", None)
+    timer = arm._motion_timer
+    if isinstance(dispatcher, TargetQueueMixin):
+        with dispatcher._target_lock:
+            receipt = dispatcher._last_target_receipt
+        if receipt is not None:
+            while not receipt.done():
+                if timer._wait_cancelled(0.001):
+                    return False
+            if timer._wait_cancelled(0):
+                return False
+            try:
+                result = receipt.result()
+            except Exception as error:
+                raise CANError(f"Position target delivery failed: {error}") from error
+            if result.outcome is not SendOutcome.DISPATCHED:
+                raise CANError(f"Position target was not dispatched: {result.outcome}")
+    return not timer._wait_cancelled(0)
+
+
+def stream_positions(
+    arm,
+    waypoints,
+    *,
+    check_limits=True,
+    settle=True,
+    joint_profile=None,
+    wait_for_delivery=False,
+):
+    """Send owned position targets without reading or writing drive profiles.
+
+    The caller reserves MotionTimer._stream_scope. Pacing and cancellation
+    match profile-backed streaming. Optional joint limits defer an unchanged
+    waypoint using actual admission intervals. Delivery pacing prevents the
+    built-in CAN FIFO from accumulating and later bursting a point trajectory.
+    """
+    timer = arm._motion_timer
+    if wait_for_delivery and not wait_target_delivery(arm):
+        return
+    if joint_profile is not None:
+        position, speeds, accelerations, decelerations = joint_profile
+        position = list(position)
+        velocity = [0.0] * len(position)
+        admitted_at = time.perf_counter()
+
+    def submit(angles):
+        nonlocal position, velocity, admitted_at
+        if joint_profile is not None:
+            now = time.perf_counter()
+            elapsed = max(0.0, now - admitted_at)
+            interval = _point_target_interval(
+                position,
+                angles,
+                velocity,
+                speeds,
+                accelerations,
+                elapsed,
+                decelerations=decelerations,
+            )
+            if not math.isfinite(interval):
+                raise StateError("Point target interval must be finite")
+            if elapsed == 0 or interval > elapsed:
+                raise _TargetDelay(max(interval - elapsed, math.ulp(now)))
+        arm._set_angles(angles, check_limits=check_limits)
+        if joint_profile is not None:
+            # Use the same submission timestamp that passed admission. A custom
+            # synchronous sender may spend time returning after acceptance.
+            velocity = [
+                (goal - start) / (now - admitted_at)
+                for start, goal in zip(position, angles)
+            ]
+            position, admitted_at = list(angles), now
+
+    for angles in waypoints:
+        deadline = time.perf_counter() + WAYPOINT_INTERVAL
+        while True:
+            if timer._wait_cancelled(max(0.0, deadline - time.perf_counter())):
+                return
+            if time.perf_counter() >= deadline:
+                break
+        while True:
+            try:
+                if not timer._run_unless_cancelled(lambda: submit(angles)):
+                    return
+                break
+            except _TargetDelay as deferred:
+                # Admission releases the motion lock before waiting, so
+                # stop/disable can still cancel a delayed point immediately.
+                if timer._wait_cancelled(deferred.seconds):
+                    return
+        if wait_for_delivery and not wait_target_delivery(arm):
+            return
+    if settle:
+        rest = WAYPOINT_INTERVAL
+        if joint_profile is not None:
+            rest = max(rest, *(abs(v) / d for v, d in zip(velocity, decelerations)))
+        timer._wait_cancelled(rest)
+
+
 def stream_targets(
     arm,
     waypoints,
@@ -138,27 +246,7 @@ def stream_targets(
                     [0.0] * len(start),
                     time.perf_counter(),
                 )
-        for angles in waypoints:
-            deadline = time.perf_counter() + WAYPOINT_INTERVAL
-            while True:
-                if timer._wait_cancelled(max(0.0, deadline - time.perf_counter())):
-                    return
-                if time.perf_counter() >= deadline:
-                    break
-            while True:
-                try:
-                    if not timer._run_unless_cancelled(
-                        lambda: arm._set_angles(angles, check_limits=False)
-                    ):
-                        return
-                    break
-                except _TargetDelay as deferred:
-                    # Admission releases the motion lock before waiting, so
-                    # stop/disable can still cancel a delayed point immediately.
-                    if timer._wait_cancelled(deferred.seconds):
-                        return
-        if settle:
-            timer._wait_cancelled(WAYPOINT_INTERVAL)
+        stream_positions(arm, waypoints, check_limits=False, settle=settle)
     except BaseException as error:
         original_error = error
         raise

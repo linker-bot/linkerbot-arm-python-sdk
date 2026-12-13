@@ -78,24 +78,20 @@ def test_close_waits_for_restoration_before_releasing_bus(arm, monkeypatch, canc
     assert not arm.is_moving()
 
 
-def test_close_reports_restore_error_and_still_releases_bus(arm, monkeypatch):
+def test_close_cancels_without_profile_writes_and_still_releases_bus(arm, monkeypatch):
     configure(arm)
     entered, resume = pause_first_stream_delay(arm, monkeypatch)
     closing = watch_closing(arm, monkeypatch)
     stopped = []
     arm._can_dispatcher.stop = lambda: stopped.append(True)
-    original = RuntimeError("restore failed")
-    set_accel = arm.set_accelerations
-    calls = 0
+    writes = []
 
-    def fail_restore(values):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise original
-        set_accel(values)
+    def unexpected(values):
+        writes.append(values)
+        raise RuntimeError("unexpected profile write")
 
-    monkeypatch.setattr(arm, "set_accelerations", fail_restore)
+    for name in ("set_velocities", "set_accelerations", "set_decelerations"):
+        monkeypatch.setattr(arm, name, unexpected)
     with ThreadPoolExecutor() as pool:
         motion = pool.submit(arm.move_l, POSE)
         try:
@@ -104,8 +100,9 @@ def test_close_reports_restore_error_and_still_releases_bus(arm, monkeypatch):
             assert closing.wait(1)
         finally:
             resume.set()
-        assert motion.exception(2) is original
-        assert closer.exception(2) is original
+        assert motion.exception(2) is None
+        assert writes == []
+        assert closer.exception(2) is None
     assert stopped == [True]
     assert arm._resources_closed
 

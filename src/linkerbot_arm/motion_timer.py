@@ -252,6 +252,35 @@ class MotionTimer:
                 self._worker_ident = None
                 self._worker_done.set()
 
+    def _run_stream(self, action: Callable, *, blocking: bool, guard=None):
+        """Reserve a stream before returning; async failures remain on the owner."""
+        if blocking:
+            with self._stream_scope(guard=guard) as active:
+                if active:
+                    action()
+            return
+        ready = threading.Event()
+        admitted = False
+        errors = []
+
+        def work():
+            nonlocal admitted
+            try:
+                with self._stream_scope(guard=guard) as active:
+                    admitted = True
+                    ready.set()
+                    if active:
+                        action()
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                ready.set()
+
+        threading.Thread(target=work, name="arm-csp-point", daemon=True).start()
+        ready.wait()
+        if not admitted:
+            raise errors[0]
+
     @contextmanager
     def _cancellation_scope(self, cancel_event: threading.Event):
         with self._lock:

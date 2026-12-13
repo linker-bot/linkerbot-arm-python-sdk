@@ -104,6 +104,7 @@ def plan(kx, **overrides):
         "acceleration",
         "max_angular_velocity",
         "angular_acceleration",
+        "ik_tolerance",
     ],
 )
 @pytest.mark.parametrize("value", [0, -0.1, float("nan"), float("inf"), None, True])
@@ -184,6 +185,19 @@ def test_zero_displacement_keeps_one_zero_duration_waypoint(kinetix):
 def test_zero_displacement_still_requires_valid_motion_parameters(kinetix):
     with pytest.raises(ValidationError, match="max_velocity"):
         next(plan(kinetix, target_pose=Pose.from_list([0.0] * 6), max_velocity=0))
+
+
+@pytest.mark.parametrize("value", [True, 0, -1, float("nan"), float("inf"), 0.001])
+def test_ik_precision_is_validated_before_solver_access(kinetix, value):
+    with pytest.raises(ValidationError, match="tolerance"):
+        kinetix.inverse_kinematics(
+            Pose.from_list([0.0] * 6), [0.0] * 3, tolerance=value
+        )
+
+
+def test_planner_cannot_request_coarser_than_legacy_precision(kinetix):
+    with pytest.raises(ValidationError, match="ik_tolerance"):
+        next(plan(kinetix, ik_tolerance=0.001))
 
 
 def test_valid_small_plan_reaches_exact_target(kinetix, kinetix_module):

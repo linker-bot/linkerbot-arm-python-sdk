@@ -136,14 +136,17 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                     "_send_flash_checked",
                     "ensure_ptm_mode",
                     "set_torque_ref",
+                    "set_position_kd",
                 },
                 "P7": {
                     "get_feedback",
                     "_ensure_v2_ptm_mode",
+                    "_ensure_v2_current_loop_patch",
                     "_require_target_connection",
                     "_reset_stream_target",
                     "_limit_stream_target",
                     "_execute_joint_target",
+                    "set_position_kds",
                 },
                 "DataRelay": {"try_request", "_register_notified_waiter"},
             }.get(cls.__name__, set())
