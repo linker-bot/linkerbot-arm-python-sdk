@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.6.1 — Unreleased
+## 1.0.0 — Unreleased
+
+- Align source package metadata to the 1.0.0 baseline and require Transport
+  >=1.0.0,<2.0.0 with the existing CAN extra. No PyPI release is made by this change.
 
 - Recheck P7 point-waypoint velocity and acceleration against actual admission
   intervals; defer the same synchronized waypoint after scheduling stalls instead

@@ -3,7 +3,7 @@
 [English](README.md) | 简体中文
 
 用于 **A7、A7lite、P7、H75** 机械臂的 Python SDK，支持关节控制、状态读取和正逆运动学。
-A7lite 0.6.1 新增 MIT/CSP、逐关节模式与混合控制，见 [控制模式](docs/zh/src/reference/a7lite/README.md#控制模式)。
+A7lite 支持 MIT/CSP、逐关节模式与混合控制，见 [控制模式](docs/zh/src/reference/a7lite/README.md#控制模式)。
 Python 3.10+；发行包名为 `linkerbot-arm`，导入名为 `linkerbot_arm`。
 四款机械臂默认使用 `CANTransport`；设置 `LINKERBOT_ARM_TRANSPORT=dispatcher`
 可显式使用低层后端，现有构造和控制调用不变。见 [后端选择](docs/TRANSPORT.md)。
