@@ -90,9 +90,7 @@ class ArmKinetix:
 
     def set_joint_limits(self, limits: list[tuple[float, float]]) -> None:
         if len(limits) != self._model.nq:
-            raise ValueError(
-                f"Expected {self._model.nq} limits, got {len(limits)}"
-            )
+            raise ValueError(f"Expected {self._model.nq} limits, got {len(limits)}")
         validated = []
         for lower, upper in limits:
             try:
@@ -240,7 +238,7 @@ class ArmKinetix:
         )
 
     def inverse_kinematics_result(
-        self, pose: Pose, current_angles: list[float]
+        self, pose: Pose, current_angles: list[float], *, tolerance: float = 1e-4
     ) -> IKResult:
         """Solve IK and wrap the outcome in an :class:`IKResult`.
 
@@ -250,19 +248,23 @@ class ArmKinetix:
         Args:
             pose: Desired TCP pose.
             current_angles: Joint angles (rad) used as the initial guess.
+            tolerance: Optional residual tolerance in m and rad, (0, 1e-4].
 
         Returns:
             :class:`IKResult` with solved angles on success, or an error
             message on failure.
         """
         try:
-            joint_angles = self.inverse_kinematics(pose, current_angles=current_angles)
+            options = {} if tolerance == 1e-4 else {"tolerance": tolerance}
+            joint_angles = self.inverse_kinematics(
+                pose, current_angles=current_angles, **options
+            )
             return IKResult(joint_angles=joint_angles)
         except RuntimeError as e:
             return IKResult(joint_angles=[], error=str(e))
 
     def inverse_kinematics(
-        self, pose: Pose, current_angles: list[float]
+        self, pose: Pose, current_angles: list[float], *, tolerance: float = 1e-4
     ) -> list[float]:
         """Solve inverse kinematics for a desired TCP pose.
 
@@ -283,6 +285,7 @@ class ArmKinetix:
             pose: Target TCP pose (position in m, orientation as extrinsic
                 ZYX Euler angles in rad).
             current_angles: Joint angles (rad) used as the initial guess.
+            tolerance: Residual tolerance in m and rad, (0, 1e-4].
 
         Returns:
             Solved joint angles (rad).
@@ -290,6 +293,13 @@ class ArmKinetix:
         Raises:
             RuntimeError: If all three solvers fail to converge.
         """
+        if (
+            isinstance(tolerance, bool)
+            or not isinstance(tolerance, (int, float))
+            or not math.isfinite(tolerance)
+            or not 0 < tolerance <= 1e-4
+        ):
+            raise ValidationError("tolerance must be finite and in (0, 1e-4]")
         data = self._model.createData()
         target_pos: npt.NDArray[np.float64] = np.array([pose.x, pose.y, pose.z])
         target_R = R.from_euler(
@@ -329,7 +339,7 @@ class ArmKinetix:
             J = jac(q)
             return J.T @ r  # ∇(0.5‖r‖²) = Jᵀ r
 
-        _ERR_TOL: float = 1e-4
+        _ERR_TOL: float = tolerance
         _COST_TOL: float = 0.5 * _ERR_TOL**2
         _OPT_TOL: float = 1e-15
 
@@ -535,6 +545,7 @@ class ArmKinetix:
         angular_acceleration: float,
         *,
         waypoint_interval: float = 0.01,
+        ik_tolerance: float = 1e-4,
     ) -> Generator[WayPoint, None, None]:
         """Plan a Cartesian straight-line (MoveL) trajectory.
 
@@ -560,6 +571,8 @@ class ArmKinetix:
             max_angular_velocity: Maximum angular velocity (rad/s).
             angular_acceleration: Angular acceleration (rad/s²).
             waypoint_interval: Time step between waypoints (s, default 10 ms).
+            ik_tolerance: IK residual tolerance in m and rad. Smaller values
+                avoid repeated angles when low-speed samples are close together.
 
         Yields:
             :class:`WayPoint` with ``pose``, ``duration``, and ``angles``
@@ -575,14 +588,22 @@ class ArmKinetix:
             ("acceleration", acceleration),
             ("max_angular_velocity", max_angular_velocity),
             ("angular_acceleration", angular_acceleration),
+            ("ik_tolerance", ik_tolerance),
         ):
             try:
-                valid = not isinstance(value, bool) and math.isfinite(value) and value > 0
+                valid = (
+                    not isinstance(value, bool) and math.isfinite(value) and value > 0
+                )
             except (TypeError, ValueError, OverflowError) as error:
                 raise ValidationError(f"{name} must be finite and positive") from error
             if not valid:
                 raise ValidationError(f"{name} must be finite and positive")
-        for name, pose in (("current_pose", current_pose), ("target_pose", target_pose)):
+        if ik_tolerance > 1e-4:
+            raise ValidationError("ik_tolerance must not exceed 1e-4")
+        for name, pose in (
+            ("current_pose", current_pose),
+            ("target_pose", target_pose),
+        ):
             try:
                 valid = all(math.isfinite(value) for value in pose.to_list())
             except (TypeError, ValueError, OverflowError) as error:
@@ -636,7 +657,9 @@ class ArmKinetix:
         while True:
             next_t = t + waypoint_interval
             if next_t <= t:
-                raise ValidationError("waypoint_interval is too small to advance planning time")
+                raise ValidationError(
+                    "waypoint_interval is too small to advance planning time"
+                )
             t = next_t
             if t >= T:
                 break
@@ -672,7 +695,8 @@ class ArmKinetix:
         seed = list(current_angles)
 
         for pose in waypoints_pose:
-            ik = self.inverse_kinematics_result(pose, current_angles=seed)
+            options = {} if ik_tolerance == 1e-4 else {"tolerance": ik_tolerance}
+            ik = self.inverse_kinematics_result(pose, current_angles=seed, **options)
             if not ik.is_ok():
                 raise RuntimeError(f"plan_move_l: IK failed to converge (pose={pose})")
             seed = ik.joint_angles

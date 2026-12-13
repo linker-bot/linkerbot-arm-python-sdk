@@ -90,6 +90,11 @@ def test_all_original_signatures(relative, record):
             assert inspect.signature(method) == inspect.signature(
                 inspect.unwrap(method)
             )
+        if relative == "linkerbot/arm/kinetix/kinetix.py":
+            if name in ("ArmKinetix.inverse_kinematics", "ArmKinetix.inverse_kinematics_result"):
+                signature = {**signature, "args": signature["args"] + ", *, tolerance: float=0.0001"}
+            elif name == "ArmKinetix.plan_move_l":
+                signature = {**signature, "args": signature["args"] + ", ik_tolerance: float=0.0001"}
         if (
             relative == "linkerbot/arm/kinetix/kinetix.py"
             and name == "ArmKinetix.from_builtin"

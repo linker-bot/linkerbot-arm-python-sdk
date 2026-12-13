@@ -1,5 +1,7 @@
+import copy
 import functools
 import logging
+import math
 import threading
 import time
 import warnings
@@ -25,11 +27,10 @@ from linkerbot_arm.arm.common._motion import (
     trapezoidal_duration,
     validate_target,
 )
-from linkerbot_arm.arm.common._stream import plan_linear, stream_targets
+from linkerbot_arm.arm.common._stream import stream_positions, wait_target_delivery
 from linkerbot_arm.arm.h75.consts import (
     BRAKE_JOINT_INDICES,
     DEFAULT_POLL_INTERVALS,
-    MIN_ACCELERATION,
     MOVE_L_DEFAULT_ACCELERATION,
     MOVE_L_DEFAULT_ANGULAR_ACCELERATION,
     MOVE_L_DEFAULT_MAX_ANGULAR_VELOCITY,
@@ -44,6 +45,8 @@ from linkerbot_arm.comm import CanInterface, CANMessageDispatcher
 from linkerbot_arm.exceptions import StateError, ValidationError
 from linkerbot_arm.motion_timer import CancellableHomeMixin, MotionTimer
 
+from ._joint_trajectory import joint_profiles, prepare_joint
+from ._linear_trajectory import plan_bounded_linear
 from .model import CurrentState, H75MotorConfig
 from .motor import H75Motor, SensorType
 
@@ -160,6 +163,8 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
 
     def wait_motion_done(self) -> None:
         self._motion_timer.wait_done()
+        if self._control_mode == ControlMode.CSP:
+            self._motion_timer._wait_worker_done(report_error=True)
 
     def _require_connection(self, *, allow_closing=False) -> None:
         if self._closed:
@@ -173,12 +178,20 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
         ):
             raise StateError("H75 connection is closing; new commands are unavailable")
 
-    def _require_pp(self) -> None:
+    def _require_point_mode(self) -> None:
         self._require_connection()
+        if self._control_mode not in (ControlMode.PP, ControlMode.CSP):
+            raise StateError("Select an H75 control mode before motion")
+
+    def _require_pp(self) -> None:
+        self._require_point_mode()
         if self._control_mode != ControlMode.PP:
-            raise StateError(
-                "H75 home/move_j/move_p require PP; disable, select PP and enable first"
-            )
+            raise StateError("H75 PP mode required")
+
+    def _require_csp(self) -> None:
+        self._require_point_mode()
+        if self._control_mode != ControlMode.CSP:
+            raise StateError("H75 CSP mode required")
 
     def set_control_mode(self, mode: ControlMode) -> None:
         with self._motion_timer._lock:
@@ -263,6 +276,13 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
         with self._motion_timer._lock:
+            if (
+                self._motion_timer._stream_active
+                and not self._motion_timer._is_worker_thread()
+            ):
+                raise StateError(
+                    "Cannot submit external targets during an H75 host trajectory"
+                )
             self._submit_angles(angles, check_limits=check_limits)
 
     def _submit_angles(
@@ -372,19 +392,55 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
     def home(self, *, blocking: bool = True) -> None:
         self.move_j([0.0] * NUM_JOINTS, blocking=blocking)
 
+    def _execute_csp_point(self, target, **limits):
+        if not wait_target_delivery(self):
+            return
+        start, profiles, points = prepare_joint(self, target, **limits)
+        stream_positions(
+            self,
+            points,
+            check_limits=False,
+            joint_profile=(start, *profiles),
+            wait_for_delivery=True,
+        )
+
     @_guard_not_moving
     def move_j(
         self,
         target_joints: list[float],
         *,
         blocking: bool = True,
+        max_velocity: float | list[float] | None = None,
+        acceleration: float | list[float] | None = None,
+        deceleration: float | list[float] | None = None,
     ) -> None:
-        self._require_pp()
+        self._require_point_mode()
         validate_target(self, target_joints)
-        self._motion_timer._start_with_target(
-            lambda: point_duration(self, target_joints),
-            lambda: self._set_angles(target_joints),
-        )
+        target_joints = list(target_joints)
+        if self._control_mode == ControlMode.CSP:
+            limits = copy.deepcopy(
+                dict(
+                    max_velocity=max_velocity,
+                    acceleration=acceleration,
+                    deceleration=deceleration,
+                )
+            )
+            self._motion_timer._run_stream(
+                lambda: self._execute_csp_point(target_joints, **limits),
+                blocking=blocking,
+                guard=self._require_csp,
+            )
+            return
+        if any(v is not None for v in (max_velocity, acceleration, deceleration)):
+            raise ValidationError(
+                "PP uses set_velocities()/set_accelerations()/set_decelerations(); inline limits are for CSP"
+            )
+        with self._motion_timer._lock:
+            self._require_pp()
+            self._motion_timer._start_with_target(
+                lambda: point_duration(self, target_joints),
+                lambda: self._set_angles(target_joints),
+            )
         if blocking:
             self.wait_motion_done()
 
@@ -395,8 +451,12 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
         *,
         current_angles: list[float] | None = None,
         blocking: bool = True,
+        max_velocity: float | list[float] | None = None,
+        acceleration: float | list[float] | None = None,
+        deceleration: float | list[float] | None = None,
     ) -> None:
-        self._require_pp()
+        self._require_point_mode()
+        current_angles = None if current_angles is None else list(current_angles)
 
         def plan():
             angles = self.get_angles() if current_angles is None else current_angles
@@ -404,6 +464,31 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
             validate_target(self, target)
             return target
 
+        if self._control_mode == ControlMode.CSP:
+            target_pose = copy.deepcopy(target_pose)
+            limits = copy.deepcopy(
+                dict(
+                    max_velocity=max_velocity,
+                    acceleration=acceleration,
+                    deceleration=deceleration,
+                )
+            )
+
+            def execute():
+                target = plan()
+                if not self._motion_timer._wait_cancelled(0):
+                    self._execute_csp_point(target, **limits)
+
+            self._motion_timer._run_stream(
+                execute,
+                blocking=blocking,
+                guard=self._require_csp,
+            )
+            return
+        if any(v is not None for v in (max_velocity, acceleration, deceleration)):
+            raise ValidationError(
+                "PP uses set_velocities()/set_accelerations()/set_decelerations(); inline limits are for CSP"
+            )
         self._motion_timer._plan_and_start(
             plan,
             lambda target: point_duration(self, target),
@@ -424,23 +509,46 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
         angular_acceleration: float = MOVE_L_DEFAULT_ANGULAR_ACCELERATION,
         current_pose: Pose | None = None,
         current_angles: list[float] | None = None,
+        joint_max_velocity: float | list[float] | None = None,
+        joint_acceleration: float | list[float] | None = None,
+        joint_deceleration: float | list[float] | None = None,
     ) -> None:
-        if not (0 < max_velocity <= MOVE_L_MAX_MAX_VELOCITY):
-            raise ValidationError(
-                f"max_velocity {max_velocity} out of range (0, {MOVE_L_MAX_MAX_VELOCITY}]"
-            )
-        if not (0 < max_angular_velocity <= MOVE_L_MAX_MAX_ANGULAR_VELOCITY):
-            raise ValidationError(
-                f"max_angular_velocity {max_angular_velocity} out of range (0, {MOVE_L_MAX_MAX_ANGULAR_VELOCITY}]"
-            )
-        if not (0 < acceleration <= MOVE_L_MAX_ACCELERATION):
-            raise ValidationError(
-                f"acceleration {acceleration} out of range (0, {MOVE_L_MAX_ACCELERATION}]"
-            )
-        if not (0 < angular_acceleration <= MOVE_L_MAX_ANGULAR_ACCELERATION):
-            raise ValidationError(
-                f"angular_acceleration {angular_acceleration} out of range (0, {MOVE_L_MAX_ANGULAR_ACCELERATION}]"
-            )
+        """Plan and stream a line without changing the drive's PP profile.
+
+        Joint limits retime the entire line together. PP always uses cached
+        drive limits; optional host limits can only tighten them. CSP can use
+        explicit host limits without reading or writing PP parameters.
+        """
+        for name, value, maximum in (
+            ("max_velocity", max_velocity, MOVE_L_MAX_MAX_VELOCITY),
+            (
+                "max_angular_velocity",
+                max_angular_velocity,
+                MOVE_L_MAX_MAX_ANGULAR_VELOCITY,
+            ),
+            ("acceleration", acceleration, MOVE_L_MAX_ACCELERATION),
+            (
+                "angular_acceleration",
+                angular_acceleration,
+                MOVE_L_MAX_ANGULAR_ACCELERATION,
+            ),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0 < value <= maximum
+            ):
+                raise ValidationError(f"{name} must be finite and in (0, {maximum}]")
+        target_pose = copy.deepcopy(target_pose)
+        current_pose = copy.deepcopy(current_pose)
+        current_angles = None if current_angles is None else list(current_angles)
+        for name, pose in (
+            ("target_pose", target_pose),
+            ("current_pose", current_pose),
+        ):
+            if pose is not None and not all(math.isfinite(v) for v in pose.to_list()):
+                raise ValidationError(f"{name} components must be finite")
 
         self._require_connection()
         if self._control_mode is None:
@@ -451,6 +559,35 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
             self._require_connection()
             if self._control_mode is None:
                 raise StateError("Select an H75 control mode before motion")
+            self._last_move_l_plan = None
+            supplied = any(
+                v is not None
+                for v in (joint_max_velocity, joint_acceleration, joint_deceleration)
+            )
+            profiles = (
+                joint_profiles(
+                    self,
+                    max_velocity=joint_max_velocity,
+                    acceleration=joint_acceleration,
+                    deceleration=joint_deceleration,
+                )
+                if supplied
+                else None
+            )
+            if self._control_mode == ControlMode.PP:
+                drive_profiles = joint_profiles(self)
+                profiles = (
+                    drive_profiles
+                    if profiles is None
+                    else [
+                        [min(a, b) for a, b in zip(host, drive)]
+                        for host, drive in zip(profiles, drive_profiles)
+                    ]
+                )
+            if not wait_target_delivery(self):
+                return
+            if current_angles is not None:
+                validate_target(self, current_angles)
             if current_angles is not None and current_pose is not None:
                 fk_pose = self._kx.forward_kinematics(current_angles)
                 if not self._poses_close(fk_pose, current_pose):
@@ -468,27 +605,41 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
                 )
             else:
                 current_angles = self.get_angles()
+                validate_target(self, current_angles)
                 current_pose = self._kx.forward_kinematics(current_angles)
 
-            waypoints = plan_linear(
+            waypoints, summary = plan_bounded_linear(
                 self,
                 current_pose,
                 current_angles,
                 target_pose,
+                profiles=profiles,
                 max_velocity=max_velocity,
                 acceleration=acceleration,
                 max_angular_velocity=max_angular_velocity,
                 angular_acceleration=angular_acceleration,
             )
             if waypoints:
-                stream_targets(
+                self._last_move_l_plan = summary
+                # PP retains the caller's drive profile. CSP writes no profile.
+                # Both use the same line, globally retimed before submission.
+                stream_positions(
                     self,
                     waypoints,
-                    max_velocity=[m.config.max_velocity for m in self._motors],
-                    max_acceleration=[m.config.max_acceleration for m in self._motors],
-                    min_acceleration=MIN_ACCELERATION,
-                    independent_deceleration=True,
+                    check_limits=False,
+                    joint_profile=None
+                    if profiles is None
+                    else (current_angles, *profiles),
+                    wait_for_delivery=True,
                 )
+
+    def get_last_move_l_plan(self) -> dict | None:
+        """Return the last accepted nominal plan, without CAN I/O.
+
+        Duration excludes planning, bus delays and physical settling. Peaks
+        describe position commands at 10 ms, not measured motor motion.
+        """
+        return copy.deepcopy(getattr(self, "_last_move_l_plan", None))
 
     def _validate_gains(self, values: list[float]) -> None:
         self._require_parameter_write()
