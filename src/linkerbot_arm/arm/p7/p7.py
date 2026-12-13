@@ -105,6 +105,7 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
         interface_type: str = "socketcan",
         tcp_offset: list[float] = [0.0, 0.0, 0.0],
         world_frame: Literal["urdf", "maestro"] = "urdf",
+        apply_v2_current_loop_patch: bool | None = None,
     ) -> None:
         if side not in ("left", "right"):
             raise ValueError(f"side must be 'left' or 'right', got {side!r}")
@@ -112,6 +113,7 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
             raise ValueError(
                 f"world_frame must be 'urdf' or 'maestro', got {world_frame!r}"
             )
+        self._apply_v2_current_loop_patch = apply_v2_current_loop_patch
         with arm_dispatcher(
             self, "p7", side, interface_name, interface_type, CANMessageDispatcher
         ) as self._can_dispatcher:
@@ -136,6 +138,8 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
             self._polling: bool = False
             self._check_motors()
             self._ensure_v2_ptm_mode()
+            # Temporary removable patch: current-loop Flash before heartbeats.
+            self._ensure_v2_current_loop_patch()
             for motor in self._motors:
                 motor.read_initial_state()
             for motor in self._motors:
@@ -154,6 +158,13 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
             if isinstance(motor, MotorV2):
                 motor.ensure_ptm_mode()
 
+    def _ensure_v2_current_loop_patch(self) -> None:
+        """Optional temporary Id/Iq Flash patch; see ``v2_current_loop_patch``."""
+        from linkerbot_arm.arm.p7 import v2_current_loop_patch as patch
+
+        if not patch.is_enabled(self._apply_v2_current_loop_patch):
+            return
+        patch.apply_v2_current_loop_patch(self._motors)
     def _on_bus_error(self, error: Exception) -> None:
         self._bus_error = error
         self._closed = True
@@ -551,6 +562,14 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
             raise ValueError(f"KPS count must be {NUM_JOINTS}, got {len(kps)}")
         for motor, kp in zip(self._motors, kps):
             motor.set_position_kp(kp)
+
+    def set_position_kds(self, kds: list[float]) -> None:
+        """Cache P-T-M position Kd on MotorV2 joints; A7Motor entries are skipped."""
+        if len(kds) != len(self._motors):
+            raise ValueError(f"KDS count must be {NUM_JOINTS}, got {len(kds)}")
+        for motor, kd in zip(self._motors, kds):
+            if hasattr(motor, "set_position_kd"):
+                motor.set_position_kd(kd)
 
     def set_velocity_kps(self, kps: list[float]) -> None:
         if len(kps) != len(self._motors):

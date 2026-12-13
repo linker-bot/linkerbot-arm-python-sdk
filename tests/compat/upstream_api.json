@@ -1335,7 +1335,7 @@
           "decorators": []
         },
         "P7.__init__": {
-          "args": "self, side: Literal['left', 'right'], interface_name: str, interface_type: str='socketcan', tcp_offset: list[float]=[0.0, 0.0, 0.0], world_frame: Literal['urdf', 'maestro']='urdf'",
+          "args": "self, side: Literal['left', 'right'], interface_name: str, interface_type: str='socketcan', tcp_offset: list[float]=[0.0, 0.0, 0.0], world_frame: Literal['urdf', 'maestro']='urdf', apply_v2_current_loop_patch: bool | None=None",
           "returns": "None",
           "decorators": []
         },

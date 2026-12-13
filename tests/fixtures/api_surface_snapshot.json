@@ -97,7 +97,7 @@
     },
     "linkerbot_arm.P7": {
       "methods": {
-        "__init__": "(self, side: Literal['left', 'right'], interface_name: str, interface_type: str = 'socketcan', tcp_offset: list[float] = [0.0, 0.0, 0.0], world_frame: Literal['urdf', 'maestro'] = 'urdf') -> None",
+        "__init__": "(self, side: Literal['left', 'right'], interface_name: str, interface_type: str = 'socketcan', tcp_offset: list[float] = [0.0, 0.0, 0.0], world_frame: Literal['urdf', 'maestro'] = 'urdf', apply_v2_current_loop_patch: bool | None = None) -> None",
         "_check_motors": "(self) -> None",
         "_move_duration": "(self, current_angles: list[float], target_angles: list[float], control_speeds: list[float], control_accelerations: list[float]) -> float",
         "_on_bus_error": "(self, error: Exception) -> None",
@@ -141,7 +141,7 @@
       },
       "module": "linkerbot_arm.arm.p7.p7",
       "qualname": "P7",
-      "signature": "(side: Literal['left', 'right'], interface_name: str, interface_type: str = 'socketcan', tcp_offset: list[float] = [0.0, 0.0, 0.0], world_frame: Literal['urdf', 'maestro'] = 'urdf') -> None"
+      "signature": "(side: Literal['left', 'right'], interface_name: str, interface_type: str = 'socketcan', tcp_offset: list[float] = [0.0, 0.0, 0.0], world_frame: Literal['urdf', 'maestro'] = 'urdf', apply_v2_current_loop_patch: bool | None = None) -> None"
     },
     "linkerbot_arm.arm.ControlMode": {
       "members": {"PP": 1},
