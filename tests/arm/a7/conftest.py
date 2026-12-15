@@ -6,7 +6,7 @@ from typing import Literal, cast
 
 import pytest
 
-from linkerbot_arm.arm import A7
+from linkerbot_arm import A7, PollingPlan
 
 NUM_JOINTS = 7
 
@@ -54,6 +54,7 @@ def a7_arm():
 
     arm = A7(side=side, interface_name=interface, world_frame="maestro")
     try:
+        arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
         yield arm
     finally:
         arm.disable()

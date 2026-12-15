@@ -1,31 +1,8 @@
 # Feedback freshness
 
-A7, A7lite and P7 expose `get_feedback()` for high frequency state publication.
-It reads local caches without CAN traffic, kinematics, health queries or waiting
-for a new sample. Both CANTransport and dispatcher use the same feedback path.
-
-```python
-feedback = arm.get_feedback()
-if feedback.is_fresh(max_age_s=0.5):
-    angles = [joint.angle for joint in feedback.joints]
-    velocities = [joint.velocity for joint in feedback.joints]
-    torques = [joint.torque for joint in feedback.joints]
-else:
-    # Do not label the cached values as a new valid observation.
-    pass
-```
-
-`ArmFeedback` and `JointFeedback` can be imported from `linkerbot_arm` or
-`linkerbot_arm.feedback`. Both are immutable dataclasses.
-
-| Field / method | Meaning |
-| --- | --- |
-| `feedback.joints` | Seven immutable joint samples, ordered by ascending motor ID: left 61–67, right 51–57 |
-| `feedback.connected` | At this read, the SDK has neither closed nor reported a CAN error; does not alone prove freshness |
-| `joint.angle`, `.velocity`, `.torque` | Measured rad, rad/s and Nm; NaN until received |
-| `joint.angle_received_at`, `.velocity_received_at`, `.torque_received_at` | Original host `time.monotonic()` reception time before SDK queueing/callback delivery; `None` until received |
-| `feedback.oldest_received_at` | Minimum reception time across all fields/joints; `None` if any time is missing/nonfinite |
-| `feedback.is_fresh(max_age_s, *, now=None)` | Checks connection, completeness, finite values and every field's age in `[0, max_age_s]`; `max_age_s` must be finite and positive |
+Use `get_snapshot()` and `wait_for_snapshot()` on A7, A7 Lite, P7 and H75.
+These methods read the SDK cache without sending CAN frames. Per-field timing
+remains internal to driver health and recovery.
 
 By default `is_fresh` reads `time.monotonic()` when called. An explicit `now`
 must use that same clock and should be read **after** obtaining the snapshot.
@@ -63,7 +40,40 @@ unchanged; do not mix them with the new monotonic times. `get_state()` also
 computes forward kinematics and is unnecessary for frequent joint publication.
 
 The [ROS2 adapter](https://github.com/linker-bot/linkerbot-arm-ros2-sdk)
-uses this interface, suppresses incomplete/stale state, and maps reception times
+uses complete snapshots for state publication and retains internal per-field health diagnostics. It suppresses incomplete/stale state and maps reception times
 conservatively into the node's ROS clock. See its
 [feedback documentation](https://github.com/linker-bot/linkerbot-arm-ros2-sdk/blob/main/docs/feedback.md)
 for `JointState.header.stamp` semantics.
+
+## Complete samples for streaming consumers
+
+The Hand SDK-style cache reader is available on all four arms. Call it from
+a consumer thread when waiting is appropriate:
+
+```python
+from linkerbot_arm import PollingPlan
+
+arm.start_polling(PollingPlan(joint_state_hz=300.0))
+previous = arm.get_snapshot()
+while previous.connected:
+    snapshot = arm.wait_for_snapshot(previous, timeout=0.1)
+    if (snapshot.connection_generation, snapshot.snapshot_sequence) != (
+        previous.connection_generation, previous.snapshot_sequence
+    ) and snapshot.is_fresh(0.5):
+        consume(snapshot.angles, snapshot.measured_speeds, snapshot.captured_at)
+    previous = snapshot
+```
+
+Neither snapshot reader sends CAN traffic or computes kinematics. Before the first
+complete sample, the snapshot's measurement vectors and `captured_at` are
+`None`. Timeout returns the latest cached snapshot. A new revision requires
+all measured fields on all seven axes to have advanced since the last sample;
+valid measured replies to control commands may contribute. The API retains only
+the latest complete sample. Closing the connection or a bus fault wakes waiters
+with a disconnected revision; create a new arm instance to reconnect.
+
+`ArmSnapshot` is immutable. Its angle, speed and torque tuples are in rad,
+rad/s and N·m, respectively; H75 provides `currents` in A and leaves
+`torques` as `None`. The single `captured_at` value is the oldest included
+host monotonic reception time in seconds. It is not the wall clock or a
+synchronized seven-axis sample time.

@@ -203,6 +203,11 @@ def test_two_real_sigints_defer_bus_close_until_worker_restoration(
             _can_dispatcher=SimpleNamespace(stop=stop_bus),
         )
 
+        if sys.argv[1] == 'h75':
+            instance = H75.__new__(H75)
+            vars(instance).update(vars(arm))
+            arm = instance
+
         def observed_wait(**kwargs):
             count[0] += 1
             if count[0] == 1:

@@ -73,10 +73,10 @@ def test_full_chain_missing_fresh_stale_recovery_close_and_bus_error(cls, monkey
     clock = [100.0]
     monkeypatch.setattr("time.monotonic", lambda: clock[0])
     arm = make_arm(cls)
-    assert not arm.get_feedback().is_fresh(0.5)
+    assert not arm._read_feedback().is_fresh(0.5)
     for motor in arm._motors:
         deliver(motor)
-    snapshot = arm.get_feedback()
+    snapshot = arm._read_feedback()
     assert snapshot.is_fresh(0.5)
     assert snapshot.oldest_received_at == 100.0
     assert snapshot.joints[0] is arm._motors[0]._feedback
@@ -85,18 +85,18 @@ def test_full_chain_missing_fresh_stale_recovery_close_and_bus_error(cls, monkey
     clock[0] = 100.6
     for motor in arm._motors[:-1]:
         deliver(motor)
-    assert not arm.get_feedback().is_fresh(0.5)  # one missing joint is enough
+    assert not arm._read_feedback().is_fresh(0.5)  # one missing joint is enough
     deliver(arm._motors[-1])
-    assert arm.get_feedback().is_fresh(0.5)
+    assert arm._read_feedback().is_fresh(0.5)
     assert not snapshot.is_fresh(0.5)  # old snapshot remains old
     arm._on_bus_error(RuntimeError("lost CAN"))
-    assert not arm.get_feedback().connected
-    assert not arm.get_feedback().is_fresh(0.5)
+    assert not arm._read_feedback().connected
+    assert not arm._read_feedback().is_fresh(0.5)
     arm._closed = False  # even an independently set bus fault invalidates it
-    assert not arm.get_feedback().connected
+    assert not arm._read_feedback().connected
     arm._bus_error = None
     arm._closed = True
-    assert not arm.get_feedback().is_fresh(0.5)
+    assert not arm._read_feedback().is_fresh(0.5)
     for motor in arm._motors:
         motor._dispatcher.send.assert_not_called()
 
@@ -244,7 +244,7 @@ def test_real_close_invalidates_feedback_even_if_cleanup_fails(cls, cleanup_fail
     arm = make_arm(cls)
     for motor in arm._motors:
         deliver(motor)
-    assert arm.get_feedback().is_fresh(1.0)
+    assert arm._read_feedback().is_fresh(1.0)
     arm.stop_polling = Mock()
     arm.wait_motion_done = Mock()
     arm._can_dispatcher = Mock()
@@ -254,8 +254,8 @@ def test_real_close_invalidates_feedback_even_if_cleanup_fails(cls, cleanup_fail
             arm.close()
     else:
         arm.close()
-    assert not arm.get_feedback().connected
-    assert not arm.get_feedback().is_fresh(1.0)
+    assert not arm._read_feedback().connected
+    assert not arm._read_feedback().is_fresh(1.0)
 
 
 @pytest.mark.parametrize(

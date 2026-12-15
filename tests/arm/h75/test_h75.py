@@ -14,6 +14,7 @@ from linkerbot_arm.arm.common.model import (
     VelocityState,
 )
 from linkerbot_arm.arm.h75 import CurrentState, H75Motor, H75MotorConfig
+from linkerbot_arm.arm.h75.motor import SensorType
 from linkerbot_arm.motion_timer import MotionTimer
 from tests.test_transport_frames import FakeDispatcher
 
@@ -25,6 +26,9 @@ def arm():
     obj._can_dispatcher = bus
     obj._motors = [H75Motor(mid, bus) for mid in range(61, 68)]
     for motor in obj._motors:
+        motor._consume_poll(SensorType.POSITION, bytes(4))
+        motor._consume_poll(SensorType.VELOCITY, bytes(4))
+        motor._consume_poll(SensorType.CURRENT, bytes(4))
         motor._enabled = False
         motor._angle = AngleState(angle=0, timestamp=1)
         motor._control_angle = motor._angle

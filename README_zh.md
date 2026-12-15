@@ -6,9 +6,16 @@
 A7lite 支持 MIT/CSP、逐关节模式与混合控制，见 [控制模式](docs/zh/src/reference/a7lite/README.md#控制模式)。
 Python 3.10+；发行包名为 `linkerbot-arm`，导入名为 `linkerbot_arm`。
 四款机械臂默认使用 `CANTransport`；设置 `LINKERBOT_ARM_TRANSPORT=dispatcher`
-可显式使用低层后端，现有构造和控制调用不变。见 [后端选择](docs/TRANSPORT.md)。
+可显式使用低层后端。见 [后端选择](docs/TRANSPORT.md)。
 
 ## 安装
+
+Arm 1.0.1 与 Transport 1.0.2 均发布后，安装正式版：
+
+```bash
+python -m pip install "linkerbot-arm[kinetix]==1.0.1"
+python -m pip check
+```
 
 SDK 基础依赖为 NumPy >=1.24、SciPy >=1.10、Pydantic 2.x，以及
 `linkerbot-transport[can]`。源码仓库为
@@ -21,7 +28,6 @@ git clone --branch main https://github.com/linker-bot/linkerbot-arm-python-sdk.g
 cd linkerbot-arm-python-sdk
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --force-reinstall --no-deps -r requirements/transport.txt
 python -m pip install -e '.[kinetix]'
 ```
 
@@ -38,11 +44,14 @@ ROS2 环境使用基础包及兼容的系统 Pinocchio。
 先完成 [CAN 配置](docs/zh/src/reference/can.md)，连接并上电机械臂：
 
 ```python
-from linkerbot_arm import A7
+from linkerbot_arm import A7, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
-    print(arm.get_angles())  # 七个关节角，单位 rad
-    print(arm.get_pose())  # TCP 位姿
+    arm.start_polling(PollingPlan(joint_state_hz=100, temperature_hz=1))
+    previous = arm.get_snapshot()
+    sample = arm.wait_for_snapshot(previous, timeout=0.1)
+    if sample.snapshot_sequence != previous.snapshot_sequence and sample.angles is not None:
+        print(sample.angles, sample.measured_speeds, sample.torques)
 ```
 
 使用 A7lite、P7 或 H75 时，将 `A7` 换成对应类；右臂使用 `side="right"`。
@@ -50,10 +59,10 @@ with A7(side="left", interface_name="can0") as arm:
 P7 还会检查第 6、7 关节的 PTM 控制模式，必要时进入 Rest 并写入、保存 Flash；
 模式已正确时跳过写入。运动前须显式设置速度和加速度，详见 [P7 API](docs/zh/src/reference/p7/README.md)。
 
-P7 的 `move_j()` / `move_p()` 使用主机关节加减速轨迹；外部 `_set_angles()` 自动限速、限加速度，
-首次调用保持反馈位置，需要持续周期输入才能趋向目标。`blocking=False` 仍同步发送整段轨迹。
-A7lite 软件停止持续锁存，显式 `enable()` 或成功完成 PP `home()` 后才恢复。
-`close()` 等待运动参数恢复后关闭 CAN，不自动失能。具体兼容变化见[迁移说明](docs/MIGRATION.md#运动与停止行为)。
+`set_angles()` 直接提交七轴目标，不做 SDK 轨迹规划；`move_j()` 规划到关节终点；
+`move_p()` 规划到末端终点，不保证走直线；`move_l()` 要求末端走直线。
+上例只读取反馈；等待超时时快照序号不变。软件急停后用 `resume()` 显式恢复，
+不会重放旧目标或回零。见[迁移说明](docs/MIGRATION.md)。
 
 H75 支持 PP/CSP 与前两关节抱闸，电流通过 `get_currents()` 返回，扭矩暂不可用。
 默认缩放参数沿用上游已测试分支，使用前应核对型号与固件。

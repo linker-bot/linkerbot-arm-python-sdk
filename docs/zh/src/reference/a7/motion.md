@@ -1,5 +1,8 @@
 # 运动控制
 
+`set_angles(q)` 提交一组七轴弧度目标，不生成 SDK 轨迹。规划运动执行中或停止锁存时拒绝外部目标。
+`move_j(q)` 给关节终点；`move_p(pose)` 对末端终点求逆解，路径不保证直线；`move_l(pose)` 规划末端直线路径。
+
 运动完成仍按 SDK 的时长估算或主机轨迹提交进度判断，**不是电机实际到位确认**。
 A7（含 P7 前五关节）初始化时从 `0x1C` 读取轨迹速度，`get_velocities()` 仍返回实测速度。
 `move_j()` / `move_p()` 对非零位移要求有效的正速度与加速度；参数为零、缺失或非有限值时，
@@ -26,9 +29,10 @@ A7（含 P7 前五关节）初始化时从 `0x1C` 读取轨迹速度，`get_velo
 将所有关节移动到零位。
 
 ```python
-from linkerbot_arm import A7
+from linkerbot_arm import A7, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.enable()
     arm.home()  # 阻塞模式
     arm.home(blocking=False)  # 非阻塞模式
@@ -43,9 +47,10 @@ with A7(side="left", interface_name="can0") as arm:
 通过发送每个关节的目标角度，控制机械臂运动。
 
 ```python
-from linkerbot_arm import A7
+from linkerbot_arm import A7, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.enable()
     arm.move_j([0.0, 0.0, 0.0, 1.57, 0.0, 0.0, 0.0])
 ```
@@ -65,9 +70,10 @@ with A7(side="left", interface_name="can0") as arm:
 通过发送机械臂 TCP 6D 位姿（x, y, z, rx, ry, rz），控制机械臂运动。通过逆运动学求解目标关节角度后执行关节运动，末端路径**不保证**为直线。
 
 ```python
-from linkerbot_arm import A7, Pose
+from linkerbot_arm import A7, Pose, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.enable()
     target = Pose(x=0.0, y=0.33, z=-0.25, rx=1.85, ry=0.0, rz=-1.57)
     arm.move_p(target)
@@ -89,9 +95,10 @@ with A7(side="left", interface_name="can0") as arm:
 通过发送机械臂 TCP 6D 位姿（x, y, z, rx, ry, rz），控制机械臂**直线**运动。末端沿笛卡尔空间直线运动，位置使用梯形速度规划，姿态使用球面线性插值（Slerp）。`move_l` 始终阻塞到主机轨迹提交及参数恢复结束，无 `blocking` 参数。
 
 ```python
-from linkerbot_arm import A7, Pose
+from linkerbot_arm import A7, Pose, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.enable()
     target = Pose(x=0.0, y=0.33, z=-0.25, rx=1.85, ry=0.0, rz=-1.57)
     arm.move_l(target)
@@ -141,9 +148,10 @@ arm.wait_motion_done()  # 等待运动结束
 ### 非阻塞运动与等待
 
 ```python
-from linkerbot_arm import A7, Pose
+from linkerbot_arm import A7, Pose, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.enable()
     arm.home()
 

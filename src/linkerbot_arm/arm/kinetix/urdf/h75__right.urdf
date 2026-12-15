@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Source: H75_URDF_XC1.urdf (SHA-256
+  970f32e37ad32237d136dc4319525f019809a66925708361a91959c57c52a3ea).
+  Geometry and inertias match the supplied dual-arm CAD branch.
+  SDK root and joint/link names are retained; the root is at joint 1.
+  CAD base to this root: 0 -0.2026 0 metres, zero rotation.
+  q_CAD = [1, -1, -1, 1, -1, 1, -1] * q_SDK, zero unchanged.
+  This mapping is already encoded in axes and limits; do not apply it again.
+  Source effort/velocity zeros are placeholders, not rated motor limits.
+-->
 
 <robot name="h75_arm_right">
 
@@ -6,10 +16,10 @@
 
   <link name="R1_Link">
     <inertial>
-      <origin xyz="0.0035281 -0.055643 3.0085E-05" rpy="0 0 0" />
+      <origin xyz="0.0035281 -0.055643 3.0086E-05" rpy="0 0 0" />
       <mass value="0.79934" />
       <inertia
-        ixx="0.0010555" ixy="-1.7677E-05" ixz="1.8766E-07"
+        ixx="0.0010555" ixy="-1.7676E-05" ixz="1.8767E-07"
         iyy="0.00082658" iyz="1.3694E-06"
         izz="0.0009129" />
     </inertial>
@@ -24,37 +34,37 @@
 
   <link name="R2_Link">
     <inertial>
-      <origin xyz="0.035159 -8.5935E-05 -0.075235" rpy="0 0 0" />
-      <mass value="0.85068" />
+      <origin xyz="0.035164 -8.5868E-05 -0.075299" rpy="0 0 0" />
+      <mass value="0.85138" />
       <inertia
-        ixx="0.0021012" ixy="3.7055E-07" ixz="0.00010608"
-        iyy="0.0024373" iyz="-5.2984E-08"
-        izz="0.0013781" />
+        ixx="0.0021019" ixy="3.7074E-07" ixz="0.00010608"
+        iyy="0.002438" iyz="-5.1618E-08"
+        izz="0.0013794" />
     </inertial>
   </link>
   <joint name="R2_Joint" type="revolute">
     <origin xyz="-0.0411 -0.059 0" rpy="0 0 0" />
     <parent link="R1_Link" />
     <child link="R2_Link" />
-    <axis xyz="1 0 0" />
+    <axis xyz="-1 0 0" />
     <limit lower="0" upper="3.14" effort="0" velocity="0" />
   </joint>
 
   <link name="R3_Link">
     <inertial>
-      <origin xyz="-0.0011117 0.00067467 -0.077801" rpy="0 0 0" />
-      <mass value="0.8175" />
+      <origin xyz="-0.0012107 0.00067409 -0.077736" rpy="0 0 0" />
+      <mass value="0.8182" />
       <inertia
-        ixx="0.0014314" ixy="-8.1697E-06" ixz="7.8741E-06"
-        iyy="0.0012851" iyz="0.0001001"
-        izz="0.0011233" />
+        ixx="0.001432" ixy="-8.1697E-06" ixz="7.8741E-06"
+        iyy="0.0012857" iyz="0.0001001"
+        izz="0.0011245" />
     </inertial>
   </link>
   <joint name="R3_Joint" type="revolute">
     <origin xyz="0.0411 0 -0.1615" rpy="0 0 0" />
     <parent link="R2_Link" />
     <child link="R3_Link" />
-    <axis xyz="0 0 1" />
+    <axis xyz="0 0 -1" />
     <limit lower="-2.79" upper="2.79" effort="0" velocity="0" />
   </joint>
 
@@ -69,7 +79,7 @@
     </inertial>
   </link>
   <joint name="R4_Joint" type="revolute">
-    <origin xyz="0.0001 0.038 -0.1015" rpy="0 0 0" />
+    <origin xyz="0 0.038 -0.1015" rpy="0 0 0" />
     <parent link="R3_Link" />
     <child link="R4_Link" />
     <axis xyz="0 1 0" />
@@ -78,19 +88,19 @@
 
   <link name="R5_Link">
     <inertial>
-      <origin xyz="8.0415E-05 -0.00048698 -0.078626" rpy="0 0 0" />
-      <mass value="0.41137" />
+      <origin xyz="-1.9707E-05 -0.00048623 -0.078509" rpy="0 0 0" />
+      <mass value="0.41201" />
       <inertia
-        ixx="0.00057315" ixy="1.7634E-08" ixz="3.3105E-07"
-        iyy="0.00052326" iyz="5.0985E-05"
-        izz="0.00033581" />
+        ixx="0.00057348" ixy="1.7548E-08" ixz="3.3108E-07"
+        iyy="0.00052358" iyz="5.0985E-05"
+        izz="0.00033645" />
     </inertial>
   </link>
   <joint name="R5_Joint" type="revolute">
     <origin xyz="0 -0.038 -0.132" rpy="0 0 0" />
     <parent link="R4_Link" />
     <child link="R5_Link" />
-    <axis xyz="0 0 -1" />
+    <axis xyz="0 0 1" />
     <limit lower="-2.79" upper="2.79" effort="0" velocity="0" />
   </joint>
 
@@ -105,7 +115,7 @@
     </inertial>
   </link>
   <joint name="R6_Joint" type="revolute">
-    <origin xyz="0.0001 0.0315 -0.11" rpy="0 0 0" />
+    <origin xyz="0 0.0315 -0.11" rpy="0 0 0" />
     <parent link="R5_Link" />
     <child link="R6_Link" />
     <axis xyz="0 1 0" />
@@ -114,29 +124,29 @@
 
   <link name="R7_Link">
     <inertial>
-      <origin xyz="-0.028235 0.0013332 -0.031661" rpy="0 0 0" />
-      <mass value="0.17054" />
+      <origin xyz="-0.028241 0.0013303 -0.031662" rpy="0 0 0" />
+      <mass value="0.17055" />
       <inertia
-        ixx="0.00026452" ixy="-1.0767E-05" ixz="-3.5068E-05"
-        iyy="0.00031804" iyz="-2.2452E-06"
-        izz="0.00020411" />
+        ixx="0.00026452" ixy="-1.0767E-05" ixz="-3.5058E-05"
+        iyy="0.00031806" iyz="-2.2322E-06"
+        izz="0.00020413" />
     </inertial>
   </link>
   <joint name="R7_Joint" type="revolute">
     <origin xyz="0.0315 -0.0315 -0.059" rpy="0 0 0" />
     <parent link="R6_Link" />
     <child link="R7_Link" />
-    <axis xyz="1 0 0" />
+    <axis xyz="-1 0 0" />
     <limit lower="-1.22" upper="1.22" effort="0" velocity="0" />
   </joint>
 
   <link name="R8_Link">
     <inertial>
-      <origin xyz="2.3602E-13 -1.7031E-13 0.0001" rpy="0 0 0" />
+      <origin xyz="1.6857E-21 5.5511E-17 0.0001" rpy="0 0 0" />
       <mass value="0.00031416" />
       <inertia
-        ixx="1.021E-07" ixy="-1.0138E-33" ixz="-3.7895E-22"
-        iyy="1.021E-07" iyz="7.8997E-23"
+        ixx="1.021E-07" ixy="1.3655E-42" ixz="1.7211E-24"
+        iyy="1.021E-07" iyz="4.05E-26"
         izz="2.042E-07" />
     </inertial>
   </link>

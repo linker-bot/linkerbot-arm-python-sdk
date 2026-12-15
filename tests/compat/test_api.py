@@ -23,6 +23,8 @@ SAFETY_GUARDS = {
         "A7lite._set_angles": "_guard_target_admission",
         "A7lite.set_velocities": "_guard_parameters",
         "A7lite.set_accelerations": "_guard_parameters",
+        "A7lite.set_joint_limits": "_guard_parameters",
+        "A7lite.calibrate_zero": "_guard_parameters",
     },
     "linkerbot/arm/p7/p7.py": {
         "P7.enable": "_guard_configuration",
@@ -90,6 +92,11 @@ def test_all_original_signatures(relative, record):
             assert inspect.signature(method) == inspect.signature(
                 inspect.unwrap(method)
             )
+        if name in ("A7.start_polling", "P7.start_polling"):
+            signature = {
+                **signature,
+                "args": "self, plan: PollingPlan",
+            }
         if relative == "linkerbot/arm/kinetix/kinetix.py":
             if name in (
                 "ArmKinetix.inverse_kinematics",
@@ -165,6 +172,17 @@ def test_original_imports_preserve_class_identity(name, module):
     cls = getattr(linkerbot_arm, name)
     assert cls is getattr(importlib.import_module("linkerbot_arm.arm"), name)
     assert cls is getattr(importlib.import_module(f"linkerbot_arm.arm.{module}"), name)
+
+
+@pytest.mark.parametrize("name", ["A7", "P7"])
+def test_legacy_set_decelerations_signature_is_available(name):
+    method = getattr(linkerbot_arm, name).set_decelerations
+    assert (
+        str(inspect.signature(method)) == "(self, decelerations: list[float]) -> None"
+    )
+    if name == "P7":
+        assert hasattr(method, "__wrapped__")
+        assert inspect.signature(method) == inspect.signature(inspect.unwrap(method))
 
 
 def test_lazy_import_and_no_hand_dependency():

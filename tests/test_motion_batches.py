@@ -1,6 +1,7 @@
 """Real motor encoders, whole-arm admission, age limits and heartbeat safety."""
 
 import queue
+import struct
 import threading
 import uuid
 from types import SimpleNamespace
@@ -9,10 +10,10 @@ import can
 import pytest
 from linkerbot_transport import SendReceipt, TransmitArbiter, TransmitMode
 
-from linkerbot_arm import A7, P7, A7lite, TimeoutError, ValidationError
+from linkerbot_arm import A7, P7, A7lite, StateError, TimeoutError, ValidationError
 from linkerbot_arm._transport.can import ManagedCANDispatcher
 from linkerbot_arm._transport.targets import TargetQueueMixin
-from linkerbot_arm.arm.a7.motor import A7Motor
+from linkerbot_arm.arm.a7.motor import A7Motor, SensorType
 from linkerbot_arm.arm.a7_lite.motor import A7liteMotor
 from linkerbot_arm.arm.common import ControlMode
 from linkerbot_arm.arm.common.model import AccelerationState, AngleState, VelocityState
@@ -96,6 +97,92 @@ MODELS = [
     (A7lite, "csp"),
     (A7lite, "mixed"),
 ]
+
+
+def test_a7_feedback_queries_do_not_insert_position_targets():
+    dispatcher = QueuedDispatcher(capacity=30)
+    motor = A7Motor(61, dispatcher)
+    motor._packed_received_at = 0.0
+    motor._packed_poll_sensor = SensorType.POSITION
+    motor._adaptive_hold_ready = True
+
+    pending = []
+    try:
+        motor.set_angle(0.1)
+        for sensor in (SensorType.POSITION, SensorType.VELOCITY, SensorType.TORQUE):
+            request = motor._begin_poll(
+                motor._get_relay(sensor), sensor, 0.0025, lambda: None
+            )
+            assert request is not None
+            pending.append(request)
+        motor.set_angle(0.2)
+        dispatcher._tx.drain()
+        assert [bytes(m.data) for m in dispatcher.sent] == [
+            b"\x0a" + struct.pack("<f", 0.1),
+            b"\x06",
+            b"\x05",
+            b"\x03",
+            b"\x0a" + struct.pack("<f", 0.2),
+        ]
+        assert motor.control_angle.angle == 0.2
+    finally:
+        for request in pending:
+            request.cancel()
+        dispatcher._tx.close()
+
+
+def test_v2_high_rate_feedback_uses_query_and_only_idle_watchdog_holds(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    dispatcher = QueuedDispatcher(capacity=10, clock=lambda: clock[0])
+    motor = MotorV2(66, dispatcher)
+    motor._enabled = True
+    motor._feedback_interval = 1 / 300
+    try:
+        motor.set_angle(0.1)
+        dispatcher._tx.drain()
+        target = motor.control_angle
+        clock[0] += 0.01
+        motor._heartbeat_once(None)
+        motor._heartbeat_once(None)
+        assert dispatcher._tx.get_health().pending_fifo == 1
+        dispatcher._tx.drain()
+        assert bytes(dispatcher.sent[-1].data) == bytes([255] * 7 + [250])
+        assert motor.control_angle is target
+        clock[0] += 0.2
+        motor._heartbeat_once(None)
+        dispatcher._tx.drain()
+        assert bytes(dispatcher.sent[-1].data) == motor._build_ptm_frame(0.1, 0.0)
+        assert motor.control_angle is target
+    finally:
+        dispatcher._tx.close()
+
+
+def test_failed_a7_disable_blocks_adaptive_holds_before_stop_wait(monkeypatch):
+    dispatcher = QueuedDispatcher(capacity=30)
+    motor = A7Motor(61, dispatcher)
+    motor._packed_received_at = 0.0
+    motor._packed_poll_sensor = SensorType.POSITION
+    motor._adaptive_hold_ready = True
+    try:
+        motor.set_angle(0.1)
+        dispatcher._tx.drain()
+
+        def failed_stop(data):
+            assert data == b"\x2a\x00"
+            assert not motor._adaptive_hold_ready
+            raise TimeoutError("stop did not complete")
+
+        monkeypatch.setattr(motor, "_send_checked", failed_stop)
+        with pytest.raises(TimeoutError):
+            motor.disable()
+        pending = motor._begin_poll(motor._get_relay(6), 6, 0.0025, lambda: None)
+        assert pending is not None
+        pending.cancel()
+        dispatcher._tx.drain()
+        assert [bytes(m.data) for m in dispatcher.sent[1:]] == [b"\x06"]
+    finally:
+        dispatcher._tx.close()
 
 
 @pytest.mark.parametrize("cls,mode", MODELS)
@@ -248,7 +335,6 @@ def test_invalid_age_budget_rejected(budget):
 
 
 def test_unsupported_transport_source_fails_before_opening_can(monkeypatch):
-    from linkerbot_arm import StateError
 
     monkeypatch.delattr(TransmitArbiter, "submit_fifo_batch")
     monkeypatch.setattr(

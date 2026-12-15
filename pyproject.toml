@@ -1,6 +1,6 @@
 [project]
 name = "linkerbot-arm"
-version = "1.0.0"
+version = "1.0.1"
 description = "LinkerBot A7, A7lite, P7 and H75 robotic arm Python SDK"
 readme = "README.md"
 authors = [{ name = "LinkerBot" }, { name = "Jason Yip", email = "yezi.2022@outlook.com" }]
@@ -12,8 +12,14 @@ dependencies = [
   "scipy>=1.10",
   "pydantic>=2.0,<3",
   "python-can>=4.6.1,<5",
-  "linkerbot-transport[can]>=1.0.0,<2.0.0",
+  "linkerbot-transport[can]>=1.0.2,<2.0.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/linker-bot/linkerbot-arm-python-sdk"
+Issues = "https://github.com/linker-bot/linkerbot-arm-python-sdk/issues"
+Documentation = "https://github.com/linker-bot/linkerbot-arm-python-sdk/blob/main/README.md"
+Changelog = "https://github.com/linker-bot/linkerbot-arm-python-sdk/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # This extra installs PyPI Pinocchio; it does not enable/disable kinematics.

@@ -12,6 +12,7 @@ from linkerbot_arm import P7
 with P7(side="left", interface_name="can0") as arm:
     arm.set_velocities([0.3] * 7)
     arm.set_accelerations([5.0] * 7)
+    arm.set_decelerations([3.0] * 7)  # 仅修改 V1 驱动减速度，不改加速度
     print(arm.get_control_velocities())
     print(arm.get_control_acceleration())
 ```
@@ -30,9 +31,17 @@ V1 构造时从电机读取轨迹参数，不保证固定出厂值；V2 构造�
 结束、失败或取消时尝试恢复原值。V2 实际运动由主机下发的位置路点和 PTM 位置环控制。
 `move_j()` / `move_p()` 按这些配置生成主机梯形或三角形加减速轨迹，各轴放慢到最长轴时长同步到达。
 外部 `_set_angles()` 也按配置限速、限加速度，需要周期输入；首周期仅保持反馈位置。
-SDK 运动期间拒绝其他线程修改速度/加速度；外部控制期间修改配置后会重新从反馈位置播种。
+SDK 运动期间拒绝其他线程修改速度/加速度/减速度；外部控制期间修改配置后会重新从反馈位置播种。
 
-**异常：** `ValueError`（列表长度不是 7），`ValidationError`（数值超出范围）。
+`set_decelerations(decelerations: list[float]) -> None` 恢复旧 SDK 的同名接口：
+传入七个减速度值，单位 rad/s²，范围 `[1.0, 50.0]`，全组校验后依次调用电机接口。
+仅索引 `0–4` 的 V1 关节写入驱动减速度；索引 `5–6` 的 V2 关节沿用旧版空操作，
+不发送配置帧、不改加速度缓存。该接口不会改变主机轨迹的减速规划。
+后续 `set_accelerations()` 仍会覆盖 V1 减速度；P7 运动方法临时设置和恢复加速度时也会覆盖。
+
+**异常：** `ValueError`（列表长度不是 7），`ValidationError`（数值越界或为 NaN/无穷），
+`StateError`（连接关闭或 SDK 运动期间由外部线程修改配置）。
+通信失败向调用方传播，已经写入的关节不会自动回滚。
 
 ## 增益设置
 

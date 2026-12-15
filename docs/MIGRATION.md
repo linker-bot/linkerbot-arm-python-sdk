@@ -15,9 +15,23 @@
 | `from linkerbot.comm import CANMessageDispatcher` | `from linkerbot_arm.comm import CANMessageDispatcher` |
 | `from linkerbot.exceptions import StateError` | `from linkerbot_arm.exceptions import StateError` |
 
-arm 构造参数和已有方法调用保持兼容，包括 `_set_angles()` 和 `_motors`。
+arm 构造参数保持兼容；运动接口仍包括 `_set_angles()` 和 `_motors`。
 底层 dispatcher 的 `send()` 仍返回 `None`，队列满仍抛出 `queue.Full`，
 总线故障后的发送仍抛出 arm 的 `CANError`。
+
+## 显式配置后台轮询
+
+四款机械臂构造时只执行一次性初始化。需要持续刷新角度、速度和力矩（H75 为电流）时，在读取或运动前配置：
+
+```python
+from linkerbot_arm import PollingPlan
+
+arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
+```
+
+无参、数字和 `intervals={...}` 入口已移除。把角度、速度、力矩的独立周期换成一个
+`joint_state_hz`，需要温度时另设 `temperature_hz`。H75 的旧 2 秒温度建议值可写为
+`temperature_hz=0.5`。P7 应先启动计划再使能，`stop_polling()` 同时停腕轴保活。
 
 ## 安装
 
@@ -48,7 +62,7 @@ SocketCAN 关闭失败记录警告；资源保留到实际释放成功，可再�
   不会强行中断求解器，关闭会等待它退出及参数恢复结束。
 - A7lite `emergency_stop()` 不再等待约两秒后自动恢复速度，而是持续锁存。
   PP/CSP 保持零速并替换旧位置目标，MIT 当前位置保持使用至少 `kp=20`、`kd=1`。
-  外部目标与普通运动被拒绝；显式 `enable()` 或成功 PP `home()` 才恢复，失败或取消继续停止。
+  外部目标与普通运动被拒绝；只有显式 `resume()` 释放停止锁。
   停止期间设置速度会保存待恢复配置，参数清理不会解除停止。单轴保持失败时尽力失能该轴，继续处理其他轴并报告错误。
 - P7 `move_p()` 与 `move_j()` 都发送同步的关节梯形/三角形轨迹；`blocking=False` 仍完成整段路点发送，
   只省略末次等待。需要应用线程隔离时由调用方安排，不应据此将它当作后台启动接口。

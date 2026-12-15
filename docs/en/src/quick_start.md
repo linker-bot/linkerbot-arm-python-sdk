@@ -11,13 +11,15 @@ Follow [Installation and Environment Setup](../../INSTALLATION.md) to install th
 All four arms use classic CAN at 1 Mbit/s. Follow [CAN Interfaces](../../zh/src/reference/can.md) to configure the adapter and check the interface and arm side. For example, read feedback from an A7 left arm:
 
 ```python
-from linkerbot_arm import A7
+from linkerbot_arm import A7, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
-    feedback = arm.get_feedback()
-    print(feedback.connected, feedback.oldest_received_at)
-    if feedback.is_fresh(max_age_s=0.5):
-        print([joint.angle for joint in feedback.joints])
+    arm.start_polling(PollingPlan(joint_state_hz=100.0))
+    first = arm.get_snapshot()
+    snapshot = arm.wait_for_snapshot(first, timeout=0.1)
+    print(snapshot.connected, snapshot.captured_at)
+    if snapshot.is_fresh(max_age_s=0.5):
+        print(snapshot.angles)
 ```
 
 This example does not explicitly enable or home the arm. Connecting still starts queries and model initialization; P7 may also configure PTM mode and start heartbeats. Check the physical pose before enabling motion.

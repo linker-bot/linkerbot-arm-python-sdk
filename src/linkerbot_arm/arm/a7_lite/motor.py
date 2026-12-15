@@ -5,6 +5,7 @@ from enum import Enum
 
 import can
 
+from linkerbot_arm._transport.can import subscribe_motor
 from linkerbot_arm._transport.reception import feedback_received_at
 from linkerbot_arm._transport.targets import (
     PreparedTarget,
@@ -73,6 +74,8 @@ class A7liteMotor:
 
     def __init__(self, id: int, dispatcher: CANMessageDispatcher) -> None:
         self._feedback = JointFeedback()
+        self._snapshot_received = None
+        self._type2_sample: tuple[int, float | None] = (0, None)
         self._id = id
         self._dispatcher = dispatcher
         self._angle: AngleState
@@ -93,7 +96,7 @@ class A7liteMotor:
         self._read_relays: dict[int, DataRelay[bytes]] = {}
         self._read_relays_lock = threading.Lock()
 
-        self._dispatcher.subscribe(self._on_message)
+        subscribe_motor(dispatcher, self._on_message, id, extended=True)
 
     @property
     def angle(self) -> AngleState:
@@ -190,6 +193,7 @@ class A7liteMotor:
 
     def disable(self) -> None:
         self._send_checked(CommType.Type4, bytes(8))
+        self._enabled = False
 
     def calibrate_zero(self) -> None:
         self._send_checked(CommType.Type6, b"\x01" + bytes(7))
@@ -358,6 +362,10 @@ class A7liteMotor:
         self._limit_spd = self._read_register_float(0x7017, timeout_s)
 
     def _on_message(self, msg: can.Message) -> None:
+        arb_id = msg.arbitration_id
+        # Legacy/custom adapters can still broadcast to every motor.
+        if ((arb_id >> 8) & 0xFF) != self._id:
+            return
         if (
             not msg.is_extended_id
             or msg.is_remote_frame
@@ -367,12 +375,7 @@ class A7liteMotor:
             or len(msg.data) != 8
         ):
             return
-        arb_id = msg.arbitration_id
         comm_type = (arb_id >> 24) & 0x1F
-
-        motor_id = (arb_id >> 8) & 0xFF
-        if motor_id != self._id:
-            return
 
         if comm_type == CommType.Type17:
             status = (arb_id >> 16) & 0xFF
@@ -386,7 +389,11 @@ class A7liteMotor:
 
         if comm_type not in (CommType.Type2, CommType.Type24):
             return
+        if comm_type == CommType.Type2 and (arb_id & 0xFF) != _MASTER_ID:
+            return
 
+        self._enabled = ((arb_id >> 22) & 3) == 2
+        self._fault_code = (arb_id >> 16) & 63
         received = feedback_received_at()
         now = time.time()
         raw_angle, raw_velocity, raw_torque, raw_temp = struct.unpack(">HHHH", msg.data)
@@ -407,3 +414,8 @@ class A7liteMotor:
             velocity_received_at=received,
             torque_received_at=received,
         )
+        if (notify := self._snapshot_received) is not None:
+            notify(self)
+        if comm_type == CommType.Type2:
+            # Publish the sequence and receive time together for the poll worker.
+            self._type2_sample = (self._type2_sample[0] + 1, received)

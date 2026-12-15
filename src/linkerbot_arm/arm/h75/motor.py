@@ -9,13 +9,20 @@ from __future__ import annotations
 
 import logging
 import math
+import struct
 import threading
 import time
 from enum import Enum, IntEnum
 
 import can
 
-from linkerbot_arm._transport.targets import PreparedTarget, submit_targets
+from linkerbot_arm._transport.can import subscribe_motor
+from linkerbot_arm._transport.reception import feedback_received_at
+from linkerbot_arm._transport.targets import (
+    PreparedTarget,
+    active_feedback_slots,
+    submit_targets,
+)
 from linkerbot_arm.arm.common import ControlMode
 from linkerbot_arm.arm.common._diagnostics import describe_motor
 from linkerbot_arm.arm.common.model import (
@@ -41,6 +48,7 @@ from linkerbot_arm.arm.h75.iq24 import (
 )
 from linkerbot_arm.comm import CANMessageDispatcher
 from linkerbot_arm.exceptions import StateError, TimeoutError, ValidationError
+from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.periodic import PeriodicTask, scheduler_for
 from linkerbot_arm.relay import DataRelay
 
@@ -59,6 +67,13 @@ class SensorType(IntEnum):
     CURRENT = 0x04
     VELOCITY = 0x05
     TEMPERATURE = 0x5F
+
+
+_SENSORS_BY_COMMAND = {int(sensor): sensor for sensor in SensorType}
+_MOTION_SENSORS = (SensorType.POSITION, SensorType.VELOCITY, SensorType.CURRENT)
+_COMBINED_QUERY = 0x94
+_COMBINED_PROBE_TIMEOUT_S = 0.05
+_COMBINED_STALE_AFTER_S = 0.10
 
 
 class InternalSensorType(IntEnum):
@@ -127,8 +142,13 @@ class H75Motor:
         self._relays_lock = threading.Lock()
         self._parameter_lock = threading.RLock()
         self._stop_event = threading.Event()
+        self._combined_active = False
+        self._combined_received_at = None
+        # Each pair is a measured value plus its host monotonic receive time.
+        self._motion_feedback: dict[SensorType, tuple[float, float]] = {}
+        self._snapshot_received = None
 
-        self._dispatcher.subscribe(self._on_message)
+        subscribe_motor(dispatcher, self._on_message, id)
 
     @property
     def gear_ratio(self) -> float:
@@ -223,15 +243,20 @@ class H75Motor:
             timeout_s=timeout_s,
         )
 
-    def _read_enabled(self, timeout_s: float = 1.0) -> bool:
+    def _query_enabled(self, timeout_s: float = 1.0) -> bool:
+        """Read the drive without changing lifecycle state in the caller."""
         value = self._read_register(InternalSensorType.ENABLED, timeout_s)[0]
         if value not in (0, 1):
-            self._enabled = None
             raise StateError(
                 f"{describe_motor(self._id)} returned invalid enable state {value}"
             )
-        self._enabled = bool(value)
-        return self._enabled
+        return bool(value)
+
+    def _read_enabled(self, timeout_s: float = 1.0) -> bool:
+        self._enabled = None
+        enabled = self._query_enabled(timeout_s)
+        self._enabled = enabled
+        return enabled
 
     def _on_message(self, msg: can.Message) -> None:
         if (
@@ -245,7 +270,12 @@ class H75Motor:
         ):
             return
         cmd = msg.data[0]
-        if cmd == SensorType.TEMPERATURE:
+        if cmd == _COMBINED_QUERY:
+            if len(msg.data) != 8:
+                return
+            if self._combined_active:
+                self._update_combined_feedback(msg.data)
+        elif cmd == SensorType.TEMPERATURE:
             if len(msg.data) not in (2, 3, 5, 8):
                 return
         elif (
@@ -256,7 +286,72 @@ class H75Motor:
         with self._relays_lock:
             relay = self._read_relays.get(cmd)
         if relay is not None:
-            relay.push(bytes(msg.data[1:]))
+            data = bytes(msg.data[1:])
+            sensor = _SENSORS_BY_COMMAND.get(cmd)
+            if sensor is not None:
+                # An expired wait does not invalidate a real measurement.
+                # Update before waking the scheduler or a synchronous reader.
+                self._consume_poll(sensor, data)
+            relay.push(data)
+
+    def _update_combined_feedback(self, data: bytes) -> None:
+        # The signed 24-bit position field is Q16; both signed 16-bit
+        # normalized fields are Q14. Use the existing per-joint scales.
+        position = int.from_bytes(data[1:4], "big", signed=True) / 65536
+        velocity, current = struct.unpack_from(">hh", data, 4)
+        now = time.time()
+        self._angle = AngleState(
+            angle=motor_rev_to_joint_rad(position, self._gear_ratio), timestamp=now
+        )
+        self._velocity = VelocityState(
+            velocity=motor_rpm_to_joint_rad_s(
+                velocity * (self._rpm_full_scale / 16384), self._gear_ratio
+            ),
+            timestamp=now,
+        )
+        self._current = CurrentState(
+            current=current * (self._current_full_scale_a / 16384), timestamp=now
+        )
+        received = feedback_received_at()
+        self._motion_feedback.update(
+            {
+                SensorType.POSITION: (self._angle.angle, received),
+                SensorType.VELOCITY: (self._velocity.velocity, received),
+                SensorType.CURRENT: (self._current.current, received),
+            }
+        )
+        self._combined_received_at = received
+        if (notify := self._snapshot_received) is not None:
+            notify(self)
+
+    def _snapshot_feedback(self) -> JointFeedback:
+        samples = self._motion_feedback.copy()
+        missing = (math.nan, None)
+        angle, angle_time = samples.get(SensorType.POSITION, missing)
+        velocity, velocity_time = samples.get(SensorType.VELOCITY, missing)
+        current, current_time = samples.get(SensorType.CURRENT, missing)
+        return JointFeedback(
+            angle=angle,
+            velocity=velocity,
+            angle_received_at=angle_time,
+            velocity_received_at=velocity_time,
+            current=current,
+            current_received_at=current_time,
+        )
+
+    def _fresh_position(self, *, max_age_s: float, complete: bool) -> float:
+        samples = self._motion_feedback.copy()
+        now = time.monotonic()
+        fields = _MOTION_SENSORS if complete else (SensorType.POSITION,)
+        for field in fields:
+            sample = samples.get(field)
+            if sample is None or (
+                not math.isfinite(sample[0]) or not 0 <= now - sample[1] <= max_age_s
+            ):
+                raise StateError(
+                    f"H75 motor {self._id} requires fresh {field.name.lower()} feedback"
+                )
+        return samples[SensorType.POSITION][0]
 
     def _get_relay(self, cmd: int) -> DataRelay[bytes]:
         with self._relays_lock:
@@ -454,7 +549,9 @@ class H75Motor:
 
     def read_initial_state(self, timeout_s: float = 1.0) -> None:
         for sensor in SensorType:
-            self._consume_poll(sensor, self._read_register(sensor, timeout_s))
+            # The receive handler stores the sample before waking this reader,
+            # preserving the true host receive time.
+            self._read_register(sensor, timeout_s)
         now = time.time()
         self._read_enabled(timeout_s)
         self._control_angle = AngleState(angle=self._angle.angle, timestamp=now)
@@ -499,28 +596,114 @@ class H75Motor:
         except TimeoutError:
             return False
 
-    def start_polling(self, intervals: dict[SensorType, float]) -> None:
+    def start_polling(
+        self,
+        intervals: dict[SensorType, float],
+        *,
+        combined_interval_s: float | None = None,
+    ) -> None:
+        self._combined_active = False
         tasks = []
+        # Separate a drive's three measurement requests within their periods.
+        # Back-to-back IQ24 reads can lose replies even on a lightly loaded bus.
+        phases = {
+            SensorType.POSITION: 0.0,
+            SensorType.VELOCITY: 1.0 / 3.0,
+            SensorType.CURRENT: 2.0 / 3.0,
+        }
+        epoch = time.monotonic()
+        joint_index = self._id % 10 - 1
+        if combined_interval_s is not None:
+            relay = self._get_relay(_COMBINED_QUERY)
+
+            warned = False
+
+            def begin_combined(notify):
+                nonlocal warned
+                if self._stop_event.is_set():
+                    return None
+                received = self._combined_received_at
+                if received is not None and time.monotonic() - received > (
+                    _COMBINED_STALE_AFTER_S
+                ):
+                    if not warned:
+                        logger.error("H75 motor %d lost 0x94 feedback", self._id)
+                        warned = True
+                else:
+                    warned = False
+                return self._begin_poll(relay, _COMBINED_QUERY, notify)
+
+            task = PeriodicTask(combined_interval_s, begin_combined)
+            self._combined_received_at = None
+            self._combined_active = True
+            try:
+                self._read_register(_COMBINED_QUERY, _COMBINED_PROBE_TIMEOUT_S)
+            except BaseException as error:
+                self._combined_active = False
+                if isinstance(error, TimeoutError):
+                    raise StateError(
+                        f"H75 motor {self._id}: no complete 0x94 feedback"
+                    ) from error
+                raise
+            # All seven axes share a monotonic grid, even when their startup
+            # probes finish in different rounds. Position writes do not consume
+            # a query slot because they have no complete-state reply.
+            epoch = time.monotonic() // task.interval_s * task.interval_s
+            slots = active_feedback_slots(self._dispatcher)
+            task.next_due = (
+                slots.phase_for(self)
+                if slots is not None
+                else epoch + task.interval_s * max(0, joint_index) / 7
+            )
+            tasks.append(task)
         for sensor_type, interval_s in intervals.items():
             sensor_type = SensorType(sensor_type)
+            if combined_interval_s is not None and sensor_type in phases:
+                # Use the current in 0x94 unless a higher independent rate
+                # was requested. Position and velocity remain combined.
+                if (
+                    sensor_type != SensorType.CURRENT
+                    or interval_s >= combined_interval_s
+                ):
+                    continue
             cmd = int(sensor_type)
             relay = self._get_relay(cmd)
-            tasks.append(
-                PeriodicTask(
-                    interval_s,
-                    lambda notify, relay=relay, cmd=cmd: relay.try_request(
-                        lambda: self._send(bytes([cmd])), notify
-                    ),
-                    lambda data, sensor_type=sensor_type: self._consume_poll(
-                        sensor_type, data
-                    ),
-                )
+            task = PeriodicTask(
+                interval_s,
+                lambda notify, relay=relay, cmd=cmd: self._begin_poll(
+                    relay, cmd, notify
+                ),
             )
+            # Validate the interval before calculating its phase offset.
+            # Spread the seven motors within each measurement's phase, as
+            # well as the three measurements on each drive.
+            phase = phases.get(sensor_type)
+            if phase is None:
+                task.next_due = epoch
+            else:
+                joint_phase = joint_index / 21.0 if 0 <= joint_index < 7 else 0.0
+                task.next_due = epoch + task.interval_s * (phase + joint_phase)
+            tasks.append(task)
         self._stop_event.clear()
         scheduler_for(self._dispatcher).replace(self, tasks)
 
+    def _begin_poll(self, relay, cmd, notify):
+        def send():
+            message = can.Message(
+                arbitration_id=self._id, data=bytes([cmd]), is_extended_id=False
+            )
+            submit = getattr(self._dispatcher, "_submit_target_frames", None)
+            if submit is not None:
+                # Preserve the actual FIFO send receipt, as for A7/P7 reads.
+                # Queue waiting must not consume the drive's reply timeout.
+                return submit((message,))
+            return self._dispatcher.send(message)
+
+        return relay.try_request(send, notify)
+
     def stop_polling(self) -> None:
         self._stop_event.set()
+        self._combined_active = False
         scheduler = getattr(self._dispatcher, "_arm_periodic_scheduler", None)
         if scheduler is not None:
             scheduler.remove(self)
@@ -528,6 +711,10 @@ class H75Motor:
     def _consume_poll(self, sensor_type: SensorType, data: bytes) -> None:
         value = self._decode_sensor(sensor_type, data)
         now = time.time()
+        if sensor_type in _MOTION_SENSORS:
+            self._motion_feedback[sensor_type] = (value, feedback_received_at())
+            if (notify := self._snapshot_received) is not None:
+                notify(self)
         match sensor_type:
             case SensorType.POSITION:
                 self._angle = AngleState(angle=value, timestamp=now)

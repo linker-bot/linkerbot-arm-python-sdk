@@ -4,14 +4,21 @@ English | [简体中文](README_zh.md)
 
 All four arm models use `CANTransport` by default. Set
 `LINKERBOT_ARM_TRANSPORT=dispatcher` to explicitly use the low-level backend.
-Both backends require the [current transport source](requirements/transport.txt).
-Arm calls remain unchanged; failed connections require closing and recreating the arm. See the
+Both backends require Transport 1.0.2 or later within the 1.x series.
+Failed connections require closing and recreating the arm. See the
 [backend guide](docs/TRANSPORT.md) for installation, recovery and validation scope.
 
 Python SDK for **A7, A7lite, P7 and H75** robotic arms, with joint control, feedback and
 forward/inverse kinematics. Requires Python 3.10+. Install `linkerbot-arm` and import `linkerbot_arm`.
 
 ## Installation
+
+After Arm 1.0.1 and Transport 1.0.2 are published, install the released SDK:
+
+```bash
+python -m pip install "linkerbot-arm[kinetix]==1.0.1"
+python -m pip check
+```
 
 The base SDK requires NumPy >=1.24, SciPy >=1.10, Pydantic 2.x and
 `linkerbot-transport[can]`. The source repository is
@@ -24,7 +31,6 @@ git clone --branch main https://github.com/linker-bot/linkerbot-arm-python-sdk.g
 cd linkerbot-arm-python-sdk
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --force-reinstall --no-deps -r requirements/transport.txt
 python -m pip install -e '.[kinetix]'
 ```
 
@@ -42,11 +48,14 @@ See the [ROS2 guide](docs/ROS2.md) for the validated Jazzy combination and deplo
 [Configure CAN](docs/zh/src/reference/can.md), connect and power the arm, then run:
 
 ```python
-from linkerbot_arm import A7
+from linkerbot_arm import A7, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
-    print(arm.get_angles())  # Seven joint angles in radians
-    print(arm.get_pose())  # TCP pose
+    arm.start_polling(PollingPlan(joint_state_hz=100, temperature_hz=1))
+    previous = arm.get_snapshot()
+    sample = arm.wait_for_snapshot(previous, timeout=0.1)
+    if sample.snapshot_sequence != previous.snapshot_sequence and sample.angles is not None:
+        print(sample.angles, sample.measured_speeds, sample.torques)
 ```
 
 Replace `A7` with `A7lite`, `P7` or `H75` for other models, and use `side="right"` for a right arm.
@@ -55,16 +64,12 @@ P7 also checks the PTM mode of joints 6 and 7. When necessary it enters Rest,
 writes and saves the Flash mode, then verifies the readback; an existing PTM configuration skips writes.
 Set velocity and acceleration explicitly before moving. See the [P7 reference](docs/zh/src/reference/p7/README.md).
 
-P7 `move_j()` and `move_p()` use host-side joint acceleration/deceleration profiles.
-External `_set_angles()` commands are velocity- and acceleration-limited: the first cycle holds
-feedback positions, and periodic input is required to approach the target. `blocking=False`
-still sends the complete host trajectory synchronously. A7lite software stops remain latched
-until explicit `enable()` or successful PP `home()` recovery; cancellation or failure keeps the stop.
-PP/CSP hold zero speed limits and replace pending targets with cached feedback; MIT holds use
-at least Kp=20 and Kd=1. These commands do not confirm a physical stop.
-`close()` waits for motion parameter restoration before closing CAN and does not disable motors.
-P7 `move_l()` constrains the TCP path and does not guarantee per-joint profile limits near singularities.
-See the [behavior migration notes](docs/MIGRATION.md#运动与停止行为).
+`set_angles()` submits a seven-joint target without SDK trajectory planning.
+`move_j()` plans to a joint endpoint; `move_p()` plans to a Cartesian endpoint without
+requiring a line; `move_l()` requires a straight TCP path. The example above only reads
+feedback. If waiting times out, the returned snapshot sequence is unchanged.
+After a software stop, use `resume()` explicitly; it does not replay targets or home the arm.
+See [migration notes](docs/MIGRATION.md).
 
 H75 supports PP/CSP and brakes on joints 1/2. Use `get_currents()` for amperes;
 torque conversion is unavailable. Check the upstream scaling defaults against your motor and firmware.

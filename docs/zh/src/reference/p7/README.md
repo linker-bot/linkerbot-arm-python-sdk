@@ -10,16 +10,17 @@ P7 是一款 7 自由度机械臂。同一 CAN 总线上混合使用两种电机
 ## 快速开始
 
 构造 P7 时会检查电机并初始化连接。第 6、7 关节若尚未配置为 P-T-M，
-SDK 会先发送 Rest 指令，再写入并保存控制模式，读回确认后才启动心跳。
+SDK 会先发送 Rest 指令，再写入、保存并读回确认控制模式。显式启动轮询计划后才安排腕轴心跳。
 因此，即使只读取状态，构造也可能修改电机 Flash；不会自动使能电机。
 
 ```python
-from linkerbot_arm import P7
+from linkerbot_arm import P7, PollingPlan
 
 with P7(
     side="left",
     interface_name="can0",
 ) as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     print(arm.get_angles())
     print(arm.get_pose())
 ```
@@ -175,16 +176,16 @@ pose = Pose(x=0.3, y=0.1, z=0.5, rx=0.0, ry=0.5, rz=0.0)
 
 1. 调用 `arm.enable()` 使能时会导致机械臂短暂失能。
 2. 设置零位需要机械臂处于**失能**状态。
-3. 关节 5–6（V2）在构造时会确保处于 P-T-M 力位混合模式；不要在运行中手动改写其 Flash 控制模式。
+3. 第 6–7 关节（V2，索引 5–6）在构造时会确保处于 P-T-M 力位混合模式；不要在运行中手动改写其 Flash 控制模式。
 4. `close()` 负责释放通信资源，不自动调用 `disable()`；退出前按需要显式停止或失能。
 5. 索引 `0–6` 对应实物第 `1–7` 关节。角度限位来自内置 URDF，不代表碰撞检查。
 
 ## 控制模式
 
-当前仅支持 PP（Profile Position）模式，调用 `enable()` 时会自动设置。
+当前 SDK 对外仅支持 `ControlMode.PP`（Profile Position）；`enable()` 自动设置。SDK 未开放 CSP。
 
-- 关节 0–4（V1）：驱动端 Profile Position
-- 关节 5–6（V2）：对外映射为 `ControlMode.PP`，内部使用 Motorevo P-T-M；`MotorV2` **不接受** `MIT` / `CSP`
+- 第 1–5 关节（V1，索引 0–4）：驱动端 Profile Position
+- 第 6–7 关节（V2，索引 5–6）：对外映射为 `ControlMode.PP`，内部使用 Motorevo P-T-M；`MotorV2` **不接受** `MIT` / `CSP`
 
 `ControlMode` 枚举可从 `linkerbot_arm` 导入：
 
@@ -194,7 +195,7 @@ from linkerbot_arm import ControlMode
 
 ## 反馈新鲜度
 
-使用 `get_feedback()` 和 `feedback.is_fresh(max_age_s=0.5)` 判断完整反馈是否有效。
+使用 `get_snapshot()` 和 `feedback.is_fresh(max_age_s=0.5)` 判断完整反馈是否有效。
 前五个 A7 电机按字段分别计时，末两电机按反馈帧统一更新；读取不发 CAN 请求且不计算 FK。
 字段、时钟与兼容行为见[反馈接口说明](../../../../FEEDBACK.md)。
 

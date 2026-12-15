@@ -9,7 +9,7 @@ import logging
 import math
 import time
 
-from linkerbot_arm import H75, ValidationError
+from linkerbot_arm import H75, PollingPlan, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +44,7 @@ def main(argv=None):
             parser.error("速度和加速度必须为有限正数")
 
     with H75(args.side, args.interface, interface_type=args.interface_type) as arm:
+        arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=0.5))
         print("angles (rad):", arm.get_angles())
         print("velocities (rad/s):", arm.get_velocities())
         print("currents (A):", arm.get_currents())

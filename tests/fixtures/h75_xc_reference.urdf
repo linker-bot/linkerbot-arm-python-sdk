@@ -1,0 +1,965 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This URDF was automatically created by SolidWorks to URDF Exporter! Originally created by Stephen Brawner (brawner@gmail.com)
+     Commit Version: 1.6.0-4-g7f85cfe  Build Version: 1.6.7995.38578
+     For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
+<robot
+  name="H75_URDF_XC1">
+  <link
+    name="base_link">
+    <inertial>
+      <origin
+        xyz="7.9144E-05 -1.6964E-07 -0.19371"
+        rpy="0 0 0" />
+      <mass
+        value="3.9294" />
+      <inertia
+        ixx="0.13587"
+        ixy="6.1852E-09"
+        ixz="8.9068E-11"
+        iyy="0.13736"
+        iyz="8.7979E-06"
+        izz="0.005115" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/base_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link
+    name="Link r1">
+    <inertial>
+      <origin
+        xyz="0.0035281 -0.055643 3.0086E-05"
+        rpy="0 0 0" />
+      <mass
+        value="0.79934" />
+      <inertia
+        ixx="0.0010555"
+        ixy="-1.7676E-05"
+        ixz="1.8767E-07"
+        iyy="0.00082658"
+        iyz="1.3694E-06"
+        izz="0.0009129" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint r1"
+    type="revolute">
+    <origin
+      xyz="0 -0.2026 0"
+      rpy="0 0 0" />
+    <parent
+      link="base_link" />
+    <child
+      link="Link r1" />
+    <axis
+      xyz="0 -1 0" />
+    <limit
+      lower="-2.79"
+      upper="2.79"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link r2">
+    <inertial>
+      <origin
+        xyz="0.035164 -8.5868E-05 -0.075299"
+        rpy="0 0 0" />
+      <mass
+        value="0.85138" />
+      <inertia
+        ixx="0.0021019"
+        ixy="3.7074E-07"
+        ixz="0.00010608"
+        iyy="0.002438"
+        iyz="-5.1618E-08"
+        izz="0.0013794" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r2.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint r2"
+    type="revolute">
+    <origin
+      xyz="-0.0411 -0.059 0"
+      rpy="0 0 0" />
+    <parent
+      link="Link r1" />
+    <child
+      link="Link r2" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="-3.14"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link r3">
+    <inertial>
+      <origin
+        xyz="-0.0012107 0.00067409 -0.077736"
+        rpy="0 0 0" />
+      <mass
+        value="0.8182" />
+      <inertia
+        ixx="0.001432"
+        ixy="-8.1697E-06"
+        ixz="7.8741E-06"
+        iyy="0.0012857"
+        iyz="0.0001001"
+        izz="0.0011245" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r3.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint r3"
+    type="revolute">
+    <origin
+      xyz="0.0411 0 -0.1615"
+      rpy="0 0 0" />
+    <parent
+      link="Link r2" />
+    <child
+      link="Link r3" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-2.79"
+      upper="2.79"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link r4">
+    <inertial>
+      <origin
+        xyz="7.154E-05 -0.041105 -0.05119"
+        rpy="0 0 0" />
+      <mass
+        value="0.46089" />
+      <inertia
+        ixx="0.00086445"
+        ixy="2.1812E-07"
+        ixz="-2.4954E-06"
+        iyy="0.00096718"
+        iyz="-3.5042E-05"
+        izz="0.00043776" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r4.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint r4"
+    type="revolute">
+    <origin
+      xyz="0 0.038 -0.1015"
+      rpy="0 0 0" />
+    <parent
+      link="Link r3" />
+    <child
+      link="Link r4" />
+    <axis
+      xyz="0 1 0" />
+    <limit
+      lower="-2.27"
+      upper="0.52"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link r5">
+    <inertial>
+      <origin
+        xyz="-1.9707E-05 -0.00048623 -0.078509"
+        rpy="0 0 0" />
+      <mass
+        value="0.41201" />
+      <inertia
+        ixx="0.00057348"
+        ixy="1.7548E-08"
+        ixz="3.3108E-07"
+        iyy="0.00052358"
+        iyz="5.0985E-05"
+        izz="0.00033645" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r5.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint r5"
+    type="revolute">
+    <origin
+      xyz="0 -0.038 -0.132"
+      rpy="0 0 0" />
+    <parent
+      link="Link r4" />
+    <child
+      link="Link r5" />
+    <axis
+      xyz="0 0 -1" />
+    <limit
+      lower="-2.79"
+      upper="2.79"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link r6">
+    <inertial>
+      <origin
+        xyz="-0.0026678 -0.031389 -0.038791"
+        rpy="0 0 0" />
+      <mass
+        value="0.47189" />
+      <inertia
+        ixx="0.0006111"
+        ixy="2.6357E-06"
+        ixz="2.8397E-05"
+        iyy="0.00059883"
+        iyz="-2.8409E-05"
+        izz="0.00032749" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r6.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r6.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint r6"
+    type="revolute">
+    <origin
+      xyz="0 0.0315 -0.11"
+      rpy="0 0 0" />
+    <parent
+      link="Link r5" />
+    <child
+      link="Link r6" />
+    <axis
+      xyz="0 1 0" />
+    <limit
+      lower="-1.22"
+      upper="1.22"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link r7">
+    <inertial>
+      <origin
+        xyz="-0.028241 0.0013303 -0.031662"
+        rpy="0 0 0" />
+      <mass
+        value="0.17055" />
+      <inertia
+        ixx="0.00026452"
+        ixy="-1.0767E-05"
+        ixz="-3.5058E-05"
+        iyy="0.00031806"
+        iyz="-2.2322E-06"
+        izz="0.00020413" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r7.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r7.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint r7"
+    type="revolute">
+    <origin
+      xyz="0.0315 -0.0315 -0.059"
+      rpy="0 0 0" />
+    <parent
+      link="Link r6" />
+    <child
+      link="Link r7" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="-1.22"
+      upper="1.22"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link r8">
+    <inertial>
+      <origin
+        xyz="1.6857E-21 5.5511E-17 0.0001"
+        rpy="0 0 0" />
+      <mass
+        value="0.00031416" />
+      <inertia
+        ixx="1.021E-07"
+        ixy="1.3655E-42"
+        ixz="1.7211E-24"
+        iyy="1.021E-07"
+        iyz="4.05E-26"
+        izz="2.042E-07" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r8.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link r8.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint r8"
+    type="fixed">
+    <origin
+      xyz="-0.0315 0 -0.0757"
+      rpy="0 0 0" />
+    <parent
+      link="Link r7" />
+    <child
+      link="Link r8" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+  <link
+    name="Link l1">
+    <inertial>
+      <origin
+        xyz="0.0035281 0.055643 -3.0085E-05"
+        rpy="0 0 0" />
+      <mass
+        value="0.79934" />
+      <inertia
+        ixx="0.0010555"
+        ixy="1.7676E-05"
+        ixz="-1.8769E-07"
+        iyy="0.00082658"
+        iyz="1.3694E-06"
+        izz="0.0009129" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint l1"
+    type="revolute">
+    <origin
+      xyz="0 0.2026 0"
+      rpy="0 0 0" />
+    <parent
+      link="base_link" />
+    <child
+      link="Link l1" />
+    <axis
+      xyz="0 -1 0" />
+    <limit
+      lower="-2.79"
+      upper="2.79"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link l2">
+    <inertial>
+      <origin
+        xyz="0.035164 -8.5867E-05 -0.075299"
+        rpy="0 0 0" />
+      <mass
+        value="0.85138" />
+      <inertia
+        ixx="0.0021019"
+        ixy="3.7073E-07"
+        ixz="0.00010608"
+        iyy="0.002438"
+        iyz="-5.1634E-08"
+        izz="0.0013794" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l2.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint l2"
+    type="revolute">
+    <origin
+      xyz="-0.0411 0.059 0"
+      rpy="0 0 0" />
+    <parent
+      link="Link l1" />
+    <child
+      link="Link l2" />
+    <axis
+      xyz="-1 0 0" />
+    <limit
+      lower="-3.14"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link l3">
+    <inertial>
+      <origin
+        xyz="-0.0012107 0.00067409 -0.077736"
+        rpy="0 0 0" />
+      <mass
+        value="0.8182" />
+      <inertia
+        ixx="0.001432"
+        ixy="-8.1697E-06"
+        ixz="7.8741E-06"
+        iyy="0.0012857"
+        iyz="0.0001001"
+        izz="0.0011245" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l3.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint l3"
+    type="revolute">
+    <origin
+      xyz="0.0411 0 -0.1615"
+      rpy="0 0 0" />
+    <parent
+      link="Link l2" />
+    <child
+      link="Link l3" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-2.79"
+      upper="2.79"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link l4">
+    <inertial>
+      <origin
+        xyz="7.0251E-05 -0.041105 -0.050905"
+        rpy="0 0 0" />
+      <mass
+        value="0.46089" />
+      <inertia
+        ixx="0.00086314"
+        ixy="2.2052E-07"
+        ixz="-1.0148E-06"
+        iyy="0.00096719"
+        iyz="-3.5039E-05"
+        izz="0.00043907" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l4.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint l4"
+    type="revolute">
+    <origin
+      xyz="0 0.038 -0.1015"
+      rpy="0 0 0" />
+    <parent
+      link="Link l3" />
+    <child
+      link="Link l4" />
+    <axis
+      xyz="0 1 0" />
+    <limit
+      lower="-2.27"
+      upper="0.52"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link l5">
+    <inertial>
+      <origin
+        xyz="-1.9707E-05 -0.00048623 -0.078509"
+        rpy="0 0 0" />
+      <mass
+        value="0.41201" />
+      <inertia
+        ixx="0.00057348"
+        ixy="1.755E-08"
+        ixz="3.3109E-07"
+        iyy="0.00052358"
+        iyz="5.0985E-05"
+        izz="0.00033645" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l5.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint l5"
+    type="revolute">
+    <origin
+      xyz="0 -0.038 -0.132"
+      rpy="0 0 0" />
+    <parent
+      link="Link l4" />
+    <child
+      link="Link l5" />
+    <axis
+      xyz="0 0 -1" />
+    <limit
+      lower="-2.79"
+      upper="2.79"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link l6">
+    <inertial>
+      <origin
+        xyz="-0.0026678 -0.031389 -0.038791"
+        rpy="0 0 0" />
+      <mass
+        value="0.47189" />
+      <inertia
+        ixx="0.0006111"
+        ixy="2.6357E-06"
+        ixz="2.8397E-05"
+        iyy="0.00059883"
+        iyz="-2.8409E-05"
+        izz="0.00032749" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l6.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l6.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint l6"
+    type="revolute">
+    <origin
+      xyz="0 0.0315 -0.11"
+      rpy="0 0 0" />
+    <parent
+      link="Link l5" />
+    <child
+      link="Link l6" />
+    <axis
+      xyz="0 1 0" />
+    <limit
+      lower="-1.22"
+      upper="1.22"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link l7">
+    <inertial>
+      <origin
+        xyz="-0.028236 0.0013339 -0.031662"
+        rpy="0 0 0" />
+      <mass
+        value="0.17055" />
+      <inertia
+        ixx="0.00026452"
+        ixy="-1.0763E-05"
+        ixz="-3.5072E-05"
+        iyy="0.00031805"
+        iyz="-2.2431E-06"
+        izz="0.00020412" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l7.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.75294 0.75294 0.75294 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l7.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint l7"
+    type="revolute">
+    <origin
+      xyz="0.0315 -0.0315 -0.059"
+      rpy="0 0 0" />
+    <parent
+      link="Link l6" />
+    <child
+      link="Link l7" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="-1.22"
+      upper="1.22"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="Link l8">
+    <inertial>
+      <origin
+        xyz="3.8233E-10 0 0.0001"
+        rpy="0 0 0" />
+      <mass
+        value="0.00031416" />
+      <inertia
+        ixx="1.021E-07"
+        ixy="-1.2037E-35"
+        ixz="1.6549E-24"
+        iyy="1.021E-07"
+        iyz="4.0506E-26"
+        izz="2.042E-07" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l8.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://H75_URDF_XC1/meshes/Link l8.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint l8"
+    type="fixed">
+    <origin
+      xyz="-0.0315 0 -0.0757"
+      rpy="0 0 0" />
+    <parent
+      link="Link l7" />
+    <child
+      link="Link l8" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+</robot>

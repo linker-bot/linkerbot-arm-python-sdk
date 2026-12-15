@@ -17,6 +17,8 @@ from .exceptions import (
     ValidationError,
 )
 from .feedback import ArmFeedback, JointFeedback
+from .polling import PollingPlan
+from .snapshot import ArmSnapshot
 
 if TYPE_CHECKING:  # pragma: no cover - import-time only for static checkers
     from .arm import A7, H75, P7, A7lite, ControlMode, Pose
@@ -50,7 +52,9 @@ def __dir__() -> list[str]:
 
 __all__ = [  # noqa: RUF022 - preserve the original export order
     "ArmFeedback",
+    "ArmSnapshot",
     "JointFeedback",
+    "PollingPlan",
     "LinkerbotError",
     "TimeoutError",
     "CANError",

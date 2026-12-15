@@ -31,7 +31,7 @@ loader 优先使用可导入的 `linkerbot_arm`，随后查找 `LINKERBOT_ARM_SR
 export LINKERBOT_ARM_SRC=/absolute/path/to/linkerbot-arm-python-sdk/src
 ```
 
-变量也接受仓库根目录，但不会覆盖已可导入的 SDK；变更后重启进程。它们不加载旧聚合包的 `linkerbot` 命名空间。节点在打开 CAN 前检查 `home_cancellable` 和 `get_feedback` 能力。
+变量也接受仓库根目录，但不会覆盖已可导入的 SDK；变更后重启进程。它们不加载旧聚合包的 `linkerbot` 命名空间。节点在打开 CAN 前检查 `home_cancellable` 和 `wait_for_snapshot` 能力。
 
 默认后端为 `CANTransport`；需要低层 dispatcher 时，在启动节点前设置 `LINKERBOT_ARM_TRANSPORT=dispatcher`，详见[通信后端](TRANSPORT.md)。只影响新实例，不自动恢复故障后的运动。
 
@@ -41,7 +41,7 @@ export LINKERBOT_ARM_SRC=/absolute/path/to/linkerbot-arm-python-sdk/src
 - 使能、失能、速度和模式配置等待物理发送回执，失败向调用者传播；回执表示 backend 接受发送，不是电机执行确认。
 - ROS2 的速度配置使用后台生命周期 worker，保留最新合法待发目标并按年龄丢弃过期目标，不阻塞单线程执行器。
 - P7 流式目标受 SDK 速度/加速度限幅，首帧保持测量位置，需要连续输入；SDK 主机轨迹期间拒绝并行外部目标。
-- A7 Lite 软件停止持续锁存，须显式使能或成功回零才恢复，不会等待两秒自动恢复。
+- A7 Lite 软件停止持续锁存，须显式调用 `resume()` 才恢复，不会等待两秒自动恢复。
 
 普通生命周期任务忙碌时服务返回失败、流式目标暂停接收。停止服务可以取消任务并清除待发目标，原请求返回失败；停止响应仍受 SDK 调用和 worker 退出时间影响。速度配置期间只有最新合法目标会保留。
 
@@ -53,7 +53,7 @@ export LINKERBOT_ARM_SRC=/absolute/path/to/linkerbot-arm-python-sdk/src
 
 ## 反馈与检查
 
-ROS2 使用 `get_feedback()` 检查七关节全部位置、速度、力矩。缺失、非有限、过期、SDK 关闭或总线故障会暂停 JointState；完整新反馈恢复后继续。反馈暂停本身不发送停止或失能。
+ROS 2 收到新的完整七轴快照时发布 JointState。独立健康检查报告缺失或过期字段，并在已使能时请求软件停止。反馈恢复后可继续发布，运动仍需显式恢复。
 
 SDK 保留原始主机接收时间；重复缓存不刷新年龄。ROS2 时间戳保守映射最老发布字段，不是硬件同步采样时间。数组接口 `get_angles()` / `get_velocities()` / `get_torques()` 仍保留缓存读取，但不保证新鲜度。详见[反馈接口](FEEDBACK.md)。
 

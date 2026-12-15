@@ -1,9 +1,29 @@
 # Changelog
 
-## 1.0.0 — Unreleased
+## [Unreleased]
+
+## [1.0.1] - 2026-12-15
+
+### Added
+
+- Use `PollingPlan` to configure joint state and temperature polling; read complete seven-joint samples with `get_snapshot()` and `wait_for_snapshot()`.
+- Expose `set_angles()` on all four models for direct joint targets. A7 Lite supports planned point and linear motions in CSP when every joint uses CSP.
+
+### Changed
+
+- Use adaptive feedback for A7 and P7, active polling for A7 Lite, and combined position, velocity and current feedback for H75. H75 current is in amperes; torque remains unavailable.
+- Require an explicit plan in `start_polling(PollingPlan(...))`; replace public `get_feedback()` with snapshots. Use `set_angles()` for direct targets and `move_j()`, `move_p()` or `move_l()` for planned moves.
+- Require `linkerbot-transport[can]>=1.0.2,<2.0.0` for selective cancellation of queued motion sends.
+
+### Fixed
+
+- Latch software stop, discard queued motion, and require explicit `resume()`. Recovery does not replay old targets or home the arm.
+- Fix polling scheduling and receive timestamps; align the bundled H75 URDFs with the calibrated XC kinematics.
+
+## [1.0.0] - 2026-12-13
 
 - Align source package metadata to the 1.0.0 baseline and require Transport
-  >=1.0.0,<2.0.0 with the existing CAN extra. No PyPI release is made by this change.
+  >=1.0.0,<2.0.0 with the existing CAN extra. This was a source baseline.
 
 - Recheck P7 point-waypoint velocity and acceleration against actual admission
   intervals; defer the same synchronized waypoint after scheduling stalls instead

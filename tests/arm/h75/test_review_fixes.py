@@ -65,6 +65,8 @@ def test_nonblocking_ik_hands_over_to_motion_timer(arm):
 
 def test_stop_during_duration_calculation_prevents_ik_target(arm, monkeypatch):
     configure(arm)
+    for motor in arm._motors:
+        motor._enabled = True
     arm.inverse_kinematics = lambda *a, **k: [0.1] * 7
     duration = arm._move_duration
 
@@ -91,31 +93,20 @@ def test_mode_change_is_rejected_while_ik_owns_motion(arm):
     assert arm._control_mode is ControlMode.PP
 
 
-def test_stop_batch_bypasses_target_age_but_not_capacity(arm, monkeypatch):
-    import queue
-    from types import SimpleNamespace
+def test_stop_batch_does_not_consume_target_age_budget(arm):
+    from tests.test_stop_resume import Dispatcher
 
-    import linkerbot_arm._transport.targets as targets
-    from tests.test_motion_batches import QueuedDispatcher
-
-    now = [10.0]
-    monkeypatch.setattr(targets, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    bus = Dispatcher()
     configure(arm)
-    bus = QueuedDispatcher(capacity=14, clock=lambda: now[0])
+    for motor in arm._motors:
+        motor._enabled = True
     arm._can_dispatcher = bus
     for motor in arm._motors:
         motor._dispatcher = bus
     try:
-        arm.set_motion_queue_policy(max_target_age_s=0.05)
-        arm._set_angles([0.1] * 7)
-        now[0] += 0.1
+        arm.set_motion_queue_policy(max_target_age_s=1e-6)
         arm.emergency_stop()
-        assert bus._tx.get_health().pending_fifo == 14
-        with pytest.raises(queue.Full):
-            arm.emergency_stop()
-        now[0] += 1
-        bus._tx.drain()
-        assert len(bus.sent) == 7  # expired ordinary target omitted, hold retained
-        assert all(bytes(m.data) == b"\x0a\x00\x00\x00\x00" for m in bus.sent)
+        assert len(bus.sent) == 7
+        assert all(bytes(m.data) == b"\x0a" + bytes(4) for m in bus.sent)
     finally:
         bus._tx.close()

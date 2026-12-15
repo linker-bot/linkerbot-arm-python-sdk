@@ -12,7 +12,7 @@ from . import test_arm_transport_lifecycle as lifecycle
 constructed_arm = lifecycle.constructed_arm
 
 
-@pytest.mark.parametrize("stage", ["kinematics", "discovery", "initial", "polling"])
+@pytest.mark.parametrize("stage", ["kinematics", "discovery", "initial"])
 @pytest.mark.parametrize("error_type", [ValueError, KeyboardInterrupt])
 def test_legacy_failed_constructor_releases_workers(
     constructed_arm, monkeypatch, stage, error_type
@@ -36,10 +36,7 @@ def test_legacy_failed_constructor_releases_workers(
             "A7Motor",
             getattr(module, "A7liteMotor", getattr(module, "H75Motor", None)),
         )
-        method = "read_initial_state" if stage == "initial" else "start_polling"
-        if cls.__name__ == "A7lite" and stage == "polling":
-            method = "start_reporting"
-        monkeypatch.setattr(motor, method, fail)
+        monkeypatch.setattr(motor, "read_initial_state", fail)
     before = set(threading.enumerate())
     with pytest.raises(error_type) as exc:
         construct("left")

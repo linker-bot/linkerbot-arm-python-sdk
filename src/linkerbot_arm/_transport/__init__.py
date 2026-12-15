@@ -49,6 +49,8 @@ def arm_dispatcher(arm, model, side, name, backend, legacy_factory):
             try:
                 arm._on_bus_error(error)
             finally:
+                if disconnect := getattr(arm, "_disconnect_snapshots", None):
+                    disconnect()
                 _stop_background(arm)
 
     arm._resources_closed = False
@@ -120,6 +122,8 @@ def close_arm(arm):
                 arm._closing = True
                 timer._closing = True
                 active_worker = not timer._worker_done.is_set()
+        if disconnect := getattr(arm, "_disconnect_snapshots", None):
+            disconnect()
         primary = None
         try:
             if timer is not None:

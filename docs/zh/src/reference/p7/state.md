@@ -6,9 +6,10 @@
 包含实测角度、速度、扭矩、温度以及主机控制参数；没有实测加速度字段。
 
 ```python
-from linkerbot_arm import P7
+from linkerbot_arm import P7, PollingPlan
 
 with P7(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     state = arm.get_state()
     print(state.pose)
     print(f"第一个关节实际角度：{state.joint_angles[0].angle:.4f} rad")
@@ -50,9 +51,10 @@ V1 的 `joint_control_velocities` 是驱动轨迹速度，V2 的该字段与加�
 除 `get_state()` 外，以下方法分别返回单一类型的状态数据，均返回 7 个关节的列表（`get_pose()` 除外）。
 
 ```python
-from linkerbot_arm import P7
+from linkerbot_arm import P7, PollingPlan
 
 with P7(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     angles = arm.get_angles()
     velocities = arm.get_velocities()
     temps = arm.get_temperatures()
@@ -78,34 +80,27 @@ with P7(side="left", interface_name="can0") as arm:
 
 ## 传感器数据与心跳
 
-构造时自动启动 V1 轮询和 V2 心跳，`get_*()` 读取最近缓存，不强制刷新全部电机。
+调用 `start_polling(PollingPlan(...))` 才安排周期查询；`get_*()` 返回最近缓存。
 
-| 电机 | 数据来源 | 默认周期 |
-| --- | --- | --- |
-| V1（索引 0–4） | 主机轮询角度、速度 | 各 10 ms |
-| V1（索引 0–4） | 主机轮询扭矩 | 50 ms |
-| V1（索引 0–4） | 主机轮询温度 | 1000 ms |
-| V2（索引 5–6） | 每条控制命令的反馈帧同时包含角度、速度、扭矩、温度和故障码 | 随命令更新；空闲心跳目标周期 200 ms |
+- 前五个 V1 轴：读取压缩量程和 `0x55` 模式寄存器，确认 PP（模式 5）后使用 `0x08` 固定 0 A 电流参考的回包，获取位置、速度、力矩。已有新鲜的 `0x0A` 控制回包时省去本周期的补帧；温度按 `temperature_hz` 单独安排。
+- 最后两个 V2 轴：使用 `FF FF FF FF FF FF FF FA` 读取完整状态；新鲜 PTM 控制回包可替代查询。空闲时仍按原有规则发送保持帧满足看门狗。
 
-这些周期不是最大延迟保证。通信排队、丢帧或断线会使缓存变旧，单独读取一个数值不能确认电机在线。
-V2 默认通信看门狗约 1 秒，固件配置可能不同；心跳用于维持通信，不能替代连接健康检查。
-
-`start_polling(intervals)` 仅改变 V1 各传感器的轮询周期，V2 忽略 `intervals`，
-继续使用固定的 200 ms 心跳。`stop_polling()` 同时停止 V1 轮询和 V2 心跳；长时间停用心跳可能触发 V2 看门狗。
+V1 已失能时才允许从其他模式切换到 PP，并读回确认，不写入 Flash。协议验证失败会报错，不切换方案；运行时反馈持续缺失会记录错误并继续原策略。
+使能前先显式启动计划，给腕轴提供空闲保活。只需保活时传 `PollingPlan()`。
+`stop_polling()` 同时停止查询与心跳，长期停止可能触发 V2 的通信看门狗。
+配置周期是调度目标；主机排队、总线和电机应答会影响实际频率和最大间隔。
+V1 回包的位置、速度、力矩分别为 16、12、12 位，具有量化误差；跨轴也不构成硬件同步采样。
 
 ```python
-from linkerbot_arm import P7
-from linkerbot_arm.arm.p7 import SensorType
+from linkerbot_arm import P7, PollingPlan
 
 with P7(side="left", interface_name="can0") as arm:
-    arm.start_polling({
-        SensorType.POSITION: 0.01,
-        SensorType.VELOCITY: 0.01,
-        SensorType.TORQUE: 0.05,
-        SensorType.TEMPERATURE: 1.0,
-    })
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     print(arm.get_state())
 ```
 
 V2 底层 `MotorV2.fault_code` 返回缓存的故障码；整臂 `State` 没有故障码字段。
 故障码含义应以对应电机固件的协议说明为准。
+
+
+软件停止锁住目标入口，取消尚未开始发送的运动目标；查询与必要保持通信继续。仍使能、反馈完整新鲜且 SDK 未检测到故障时，可调用 `arm.resume()` 恢复新指令接收，不回零、不重新使能、不重放旧目标。位置反馈过期时报告保持未确认；已发出的帧不可撤回，保持使能不等于已经物理停止。

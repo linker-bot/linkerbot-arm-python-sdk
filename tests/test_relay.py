@@ -73,3 +73,68 @@ def test_request_serializes_concurrent_calls() -> None:
     assert not first.is_alive()
     assert not second.is_alive()
     assert results == {"first": 1, "second": 2}
+
+
+def test_periodic_response_is_first_reply_while_snapshot_tracks_latest():
+    relay = DataRelay()
+    notified = []
+    pending = relay.try_request(lambda: None, lambda: notified.append(True))
+    relay.push(1)
+    relay.push(2)
+    assert pending.done and pending.result() == 1
+    assert relay.snapshot() == 2 and notified == [True]
+    assert relay._pending is None
+
+
+def test_cancelled_periodic_request_cannot_consume_the_next_request_reply():
+    relay = DataRelay()
+    cancelled = relay.try_request(lambda: None, lambda: None)
+    cancelled.cancel()
+    current = relay.try_request(lambda: None, lambda: None)
+    # A repeated cancellation must not release current's relay ownership.
+    cancelled.cancel()
+    relay.push(42)
+    assert not cancelled.done and current.result() == 42
+    assert relay._pending is None and not relay._request_lock.locked()
+
+
+def test_periodic_notify_runs_outside_relay_lock_and_cancellation_is_safe():
+    relay = DataRelay()
+    received = []
+
+    def notify():
+        received.append(relay.snapshot())
+        pending.cancel()
+
+    pending = relay.try_request(lambda: None, notify)
+    thread = threading.Thread(target=lambda: relay.push(42), daemon=True)
+    thread.start()
+    thread.join(1)
+    assert not thread.is_alive() and received == [42]
+    assert pending.result() == 42
+    assert relay.request(lambda: relay.push(43), 0) == 43
+
+
+def test_cancel_and_reply_race_releases_periodic_ownership_once():
+    relay = DataRelay()
+    for _ in range(100):
+        barrier = threading.Barrier(2)
+        failures = []
+        pending = relay.try_request(lambda: None, lambda: None)
+
+        def deliver():
+            try:
+                barrier.wait(1)
+                relay.push(1)
+                pending.cancel()
+            except BaseException as error:
+                failures.append(error)
+
+        thread = threading.Thread(target=deliver)
+        thread.start()
+        barrier.wait(1)
+        pending.cancel()
+        thread.join(1)
+        assert not thread.is_alive() and not failures
+        assert relay._pending is None and not relay._request_lock.locked()
+        assert relay.request(lambda: relay.push(2), 0) == 2

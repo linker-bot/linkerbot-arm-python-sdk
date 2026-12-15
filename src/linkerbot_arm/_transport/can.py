@@ -55,6 +55,17 @@ def _routes(model: str, side: str) -> tuple[CANRouteKey, ...]:
     return tuple(keys)
 
 
+def subscribe_motor(dispatcher, callback, motor_id, *, extended=False, extra_id=None):
+    """Use the existing CAN route on managed connections; keep legacy adapters."""
+    if isinstance(dispatcher, ManagedCANDispatcher):
+        keys = (CANRouteKey(motor_id << 8 if extended else motor_id, extended),)
+        if extra_id is not None:
+            keys += (CANRouteKey(extra_id, False),)
+        dispatcher._subscribe(callback, keys)
+    else:
+        dispatcher.subscribe(callback)
+
+
 def _mapped_error(error: BaseException) -> BaseException:
     if isinstance(error, QueueFullError):
         return queue.Full()
@@ -97,10 +108,20 @@ class ManagedCANDispatcher(TargetQueueMixin):
         side: str,
         on_bus_error: Callable[[Exception], None] | None = None,
     ) -> None:
+        if backend == "socketcan" and model in ("a7", "a7_lite", "p7"):
+            # Seven command/reply pairs at 400 Hz need 2800 TX frames/s.
+            # Leave room for scheduler wakeup and occasional gap-filling reads.
+            self.SEND_INTERVAL_S = min(self.SEND_INTERVAL_S, 0.0001)
+        elif backend == "socketcan" and model == "h75":
+            # H75 needs 21 separate reads for seven-joint position/velocity/
+            # current. 300 us caps this path unnecessarily; 100-150 us caused
+            # missing replies on the bench. Keep drive processing headroom.
+            self.SEND_INTERVAL_S = min(self.SEND_INTERVAL_S, 0.0002)
         self._init_target_queue()
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
-        self._callbacks = []
+        self._subscriptions = ()
+        self._callbacks_by_route = {}
         self._on_bus_error = on_bus_error
         self._error = None
         self._stopped = threading.Event()
@@ -118,8 +139,9 @@ class ManagedCANDispatcher(TargetQueueMixin):
             options = {"route_key_of": _lite_route} if model == "a7_lite" else {}
             self._transport = CANTransport(name, backend, **options)
             self._transport.open()
+            self._route_keys = _routes(model, side)
             self._route = self._transport.subscribe_routes(
-                _routes(model, side),
+                self._route_keys,
                 queue_capacity=256,
                 on_available=self._available.set,
             )
@@ -142,15 +164,35 @@ class ManagedCANDispatcher(TargetQueueMixin):
         return self._transport.can_interface
 
     def subscribe(self, callback: Callable[[can.Message], None]) -> None:
+        self._subscribe(callback, None)
+
+    def _subscribe(self, callback, keys) -> None:
         with self._lock:
             self._require_running()
-            if callback not in self._callbacks:
-                self._callbacks.append(callback)
+            if not any(registered == callback for registered, _ in self._subscriptions):
+                self._subscriptions += ((callback, keys),)
+                self._update_callbacks()
 
     def unsubscribe(self, callback: Callable[[can.Message], None]) -> None:
         with self._lock:
-            if callback in self._callbacks:
-                self._callbacks.remove(callback)
+            self._subscriptions = tuple(
+                (registered, keys)
+                for registered, keys in self._subscriptions
+                if registered != callback
+            )
+            self._update_callbacks()
+
+    def _update_callbacks(self) -> None:
+        # Publish a new mapping atomically. Each route keeps subscribe order,
+        # including observers that need to receive every frame.
+        self._callbacks_by_route = {
+            route: tuple(
+                callback
+                for callback, keys in self._subscriptions
+                if keys is None or route in keys
+            )
+            for route in self._route_keys
+        }
 
     def send(self, message: can.Message) -> None:
         with self._lock:
@@ -213,8 +255,11 @@ class ManagedCANDispatcher(TargetQueueMixin):
                     received = self._route.try_receive()
                     if received is None:
                         break
-                    with self._lock:
-                        callbacks = tuple(self._callbacks)
+                    # Route classification already happened in CANTransport.
+                    # Do not wake the six unrelated motor decoders.
+                    callbacks = self._callbacks_by_route.get(received.route_key, ())
+                    if not callbacks:
+                        continue
                     with reception_time(received.received_at_s):
                         for callback in callbacks:
                             if self._stopped.is_set() or self._error is not None:
@@ -248,7 +293,8 @@ class ManagedCANDispatcher(TargetQueueMixin):
         with self._lifecycle_lock:
             with self._lock:
                 self._stopped.set()
-                self._callbacks.clear()
+                self._subscriptions = ()
+                self._callbacks_by_route = {}
             self._available.set()
             try:
                 self._tx.close()

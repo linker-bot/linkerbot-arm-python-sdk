@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import can
 import pytest
@@ -348,3 +349,63 @@ def test_velocity_cache_tracks_quantized_wire_value():
     motor.set_velocity(0.123456789)
     iq = iq24_be_to_float(bytes(dispatcher.sent[-1].data[1:]))
     assert motor.control_velocity.velocity == profile_velocity_iq_to_joint_rad_s(iq)
+
+
+def test_three_register_queries_are_spread_without_changing_periods(monkeypatch):
+    motor, _ = _make_motor()
+    registered = []
+    scheduler = SimpleNamespace(replace=lambda owner, tasks: registered.extend(tasks))
+    monkeypatch.setattr(
+        "linkerbot_arm.arm.h75.motor.scheduler_for", lambda dispatcher: scheduler
+    )
+    monkeypatch.setattr(
+        "linkerbot_arm.arm.h75.motor.time", SimpleNamespace(monotonic=lambda: 100.0)
+    )
+    # Caller dictionary order must not bunch up the three registers. Custom
+    # periods and the slow temperature query must retain their own cadence.
+    motor.start_polling(
+        {
+            SensorType.CURRENT: 0.03,
+            SensorType.POSITION: 0.01,
+            SensorType.TEMPERATURE: 2.0,
+            SensorType.VELOCITY: 0.02,
+        }
+    )
+    assert [task.interval_s for task in registered] == [0.03, 0.01, 2.0, 0.02]
+    assert [task.next_due for task in registered] == pytest.approx(
+        [100.02, 100.0, 100.0, 100.0 + 0.02 / 3]
+    )
+
+
+def test_measurement_slots_do_not_bunch_seven_motors(monkeypatch):
+    registered = {}
+    scheduler = SimpleNamespace(replace=registered.__setitem__)
+    monkeypatch.setattr(
+        "linkerbot_arm.arm.h75.motor.scheduler_for", lambda dispatcher: scheduler
+    )
+    monkeypatch.setattr(
+        "linkerbot_arm.arm.h75.motor.time", SimpleNamespace(monotonic=lambda: 100.0)
+    )
+    dispatcher = _FakeDispatcher()
+    interval = 0.002
+    for motor_id in range(51, 58):
+        H75Motor(motor_id, dispatcher).start_polling(
+            dict.fromkeys(
+                (SensorType.POSITION, SensorType.VELOCITY, SensorType.CURRENT), interval
+            )
+        )
+
+    deadlines = sorted(task.next_due for group in registered.values() for task in group)
+    assert len(deadlines) == 21
+    assert deadlines == pytest.approx(
+        [100.0 + i * interval / 21 for i in range(21)], abs=1e-10, rel=0
+    )
+
+
+@pytest.mark.parametrize("interval", [0, -0.01, True, None, "0.01", float("nan")])
+def test_invalid_poll_interval_creates_no_worker_or_can_traffic(interval):
+    motor, dispatcher = _make_motor()
+    with pytest.raises(ValidationError):
+        motor.start_polling({SensorType.CURRENT: interval})
+    assert dispatcher.sent == []
+    assert not hasattr(dispatcher, "_arm_periodic_scheduler")

@@ -21,6 +21,7 @@ from linkerbot_arm.arm.h75.motor import H75Motor
 from linkerbot_arm.arm.p7.motor_v2 import MotorV2
 from linkerbot_arm.comm.can import CanInterface, CANMessageDispatcher
 from linkerbot_arm.exceptions import TimeoutError
+from linkerbot_arm.motion_timer import MotionTimer
 
 
 class FakeDispatcher:
@@ -190,6 +191,7 @@ def test_motor_register_timeout_is_still_arm_timeout(link, cls):
 def test_mit_csp_and_mode_changes_keep_wire_bytes_and_order(link, cls):
     dispatcher, receive, _ = link
     arm = A7lite.__new__(A7lite)
+    arm._motion_timer = MotionTimer()
     arm._motors = [cls(mid, dispatcher) for mid in range(61, 68)]
     arm._control_modes = None
     arm.set_control_modes([ControlMode.MIT, ControlMode.CSP] + [ControlMode.PP] * 5)

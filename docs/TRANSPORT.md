@@ -1,18 +1,17 @@
 # CAN 后端选择
 
-A7、A7lite、P7、H75 默认使用 `CANTransport` 后端。构造函数及 `enable()`、`_set_angles()`、运动、状态和 `close()` 的调用方式不变；需要低层后端时可显式选择 dispatcher。
+A7、A7lite、P7、H75 默认使用 `CANTransport` 后端。构造函数及 `enable()`、`set_angles()`、运动、状态和 `close()` 的调用方式不变；需要低层后端时可显式选择 dispatcher。
 
 ## 从当前源码安装
 
 在 arm 仓库根目录的独立 Python 环境中执行：
 
 ```bash
-python -m pip install --force-reinstall --no-deps -r requirements/transport.txt
 python -m pip install -e '.[kinetix]'
 python -m pip check
 ```
 
-`requirements/transport.txt` 从 transport 的 `main` 分支安装当前实现，提供批次准入和协议路由能力；两个后端共用该依赖，不再固定版本号或旧提交。`requirements/cantransport.txt` 保留为同一清单的兼容入口。安装命令本身不连接硬件；新建 arm 对象仍按原行为打开通道、检查电机和读取初始状态。
+Arm 1.0.1 的两个后端都依赖 `linkerbot-transport[can]>=1.0.2,<2.0.0`，由 pip 解析。新建 arm 对象时才打开 CAN 通道。
 
 ROS2 环境按 [ROS2 接入](ROS2.md) 使用系统兼容的运动学依赖，安装基础 arm，省略 `kinetix` extra。`linkerbot-arm-ros2-sdk` 的节点同样默认使用 `CANTransport`，沿用现有 PP 控制调用；这不增加 ROS2 的 MIT/CSP Topic 或 Service。
 
@@ -30,10 +29,10 @@ ROS2 环境按 [ROS2 接入](ROS2.md) 使用系统兼容的运动学依赖，安
 ## 控制与生命周期
 
 - arm 每个实例独占自己的连接，双臂使用不同 CAN 通道。
-- `send()` 仍是非阻塞 FIFO 入队，返回 `None`；保留 2000 个待发帧的容量和成功发送后约 0.3 ms 的最小调度间隔。此间隔是软件调度策略，不是实时性保证。
+- `send()` 仍是非阻塞 FIFO 入队，返回 `None`；保留 2000 个待发帧的容量和A7/A7lite/P7 默认托管 SocketCAN 成功发送后约 0.1 ms 的最小调度间隔，其余型号/后端保留 0.3 ms。此间隔是软件调度策略，不是实时性保证。
 - 运动目标、寄存器读取、模式设置、使能/失能、标定和停止命令使用同一个 FIFO，不合并、不重排。`emergency_stop()` 保留各型号现有命令及停止语义，详见型号 API。
 - A7、A7lite 和 P7 的使能/失能、模式、标定、保存及驱动配置写入等待物理发送回执；成功后才更新使能、速度和增益等缓存。单帧物理失败立即抛 `CANError`，无需等到连续错误阈值；等待上限为每帧 1 秒，超时抛 `TimeoutError`。未开始发送的超时帧会过期，已在发送中的帧无法撤回。回执表示 backend 接受发送，不表示电机执行完成；电机回复仍由现有 relay 等待。
-- 运动目标、寄存器查询和后台轮询/心跳保持非阻塞入队。整臂 `disable()` 会尝试全部关节后报告首个失败；失败关节的缓存保留原值。多帧操作可能已有部分发送成功，异常不代表整体回滚，调用方须保留可能仍使能的状态并处理后续失能/恢复。
+- 寄存器查询和后台轮询/心跳保持非阻塞入队。开启联合反馈时，外部流式位置目标先整组校验，再按各轴时隙分别入队；调用等到最后一帧入队，不等待物理发送。整臂 `disable()` 会尝试全部关节后报告首个失败；失败关节的缓存保留原值。多帧操作可能已有部分发送成功，异常不代表整体回滚，调用方须保留可能仍使能的状态并处理后续失能/恢复。
 - A7 和 P7 V2 的单电机使能/失能串行完成发送和缓存更新，较早的调用不会覆盖后续生命周期状态；等待时不持有运动目标准入锁。P7 V2 使能失败、超时或中断后继续暂停心跳，即使该使能帧稍后发送成功也不重发旧位置；只有再次显式使能成功后才恢复心跳，并使用当前保持位置或使能等待期间新接纳的目标。暂停心跳不等于物理失能，应按应用流程处理可能仍使能的状态。
 - A7 和 P7 使用标准帧精确路由，P7 同时保留 Flash 响应路由。A7lite 从扩展 ID 提取 motor ID，状态位和通信类型仍由原 motor 解码，原始消息不改写。
 - 构造失败会回收已创建的高层连接和后台资源。总线故障、连续发送失败或接收队列溢出会停止该后端；溢出不会被当成正常反馈继续运行。
@@ -44,19 +43,59 @@ ROS2 环境按 [ROS2 接入](ROS2.md) 使用系统兼容的运动学依赖，安
 ## 统一周期调度
 
 A7 的七关节查询共用一个周期线程；P7 的五个 V1 电机查询和两个 V2 电机心跳也共用
-一个线程。A7lite 继续主动上报，不创建额外查询线程。`start_polling(intervals)` 与
-`stop_polling()` 调用不变；查询在回包或超时后再等待配置的间隔，保留原有频率语义。
+一个线程。A7 Lite 的七轴状态查询也共用一个周期线程。构造不会启动后台轮询；
+调用 `start_polling(PollingPlan(...))` 启动，调用 `stop_polling()` 停止。正常查询保留单调时钟固定相位，迟到时跳过错过的周期，不突发补发；不在回包后额外等待一个完整周期。
+队列中的查询保留寄存器占用，实际发送完成后才开始回复超时，避免超时重试堆积尚未发送的查询。
+开启联合反馈时，A7、P7、A7 Lite 的流式位置帧和补读共用每轴发送时隙：
+某轴该时隙有新位置目标就发位置，否则补读该轴。位置帧只占该轴时隙；只用实际回包更新
+反馈和时间戳。A7/P7 V1 用 `0x08`，P7 V2 用 `FF FF FF FF FF FF FF FA` 并保留
+空闲看门狗，A7 Lite 用 Type24 查询和 Type2 回包。
+400 Hz 的反馈时隙每轴每 2.5 ms 一次，理想的 100 Hz 位置输入占每四次中的一次；
+500 Hz 的每轴周期是 2 ms，P7 两个腕轴分开排程。控制发送次数仍由应用提交节拍决定。
+H75 的位置帧没有完整回包，使用独立的 `0x94` 时隙读取位置、速度、电流，并把各轴位置帧
+插到查询间隙。各型号的联合反馈目标由调用方配置。SDK 轨迹规划、PP 点到点和停机保持
+沿用原有运动路径。错过的旧目标不会突发补发。
+配置周期不等于电机完整反馈率，最终按实际接收统计。
+A7/A7lite/P7 的托管 SocketCAN 默认发送间隔为 100 µs，其他型号/后端保持原有节拍。
 每个查询先登记响应等待者再发帧，快速回包不会丢失；单个关节超时不阻塞其他任务。
+
+## 按需配置反馈频率
+
+四款机械臂均支持从 `linkerbot_arm` 导入 `PollingPlan`：
+
+```python
+from linkerbot_arm import PollingPlan
+
+arm.start_polling(PollingPlan(joint_state_hz=400, temperature_hz=1))
+# H75 示例：0x94 已经提供比 50 Hz 更快的电流，不额外查询。
+arm.start_polling(PollingPlan(joint_state_hz=400, current_hz=50, temperature_hz=1))
+```
+
+- `joint_state_hz` 以每轴为单位配置联合反馈。A7、P7、A7 Lite 的完整状态是位置、速度、力矩；
+  H75 是位置、速度、电流。位置控制仍由调用方提交，反馈频率是调度目标。
+- `current_hz` 目前仅 H75 支持。联合读的频率足够时复用 `0x94`；否则使用独立 `0x04`。
+  A7、P7、A7 Lite 请求此项会报错，力矩不会被当作电流。
+- `temperature_hz` 在 A7、P7 前五轴和 H75 单独调度；P7 腕轴和 A7 Lite 复用自带温度的状态帧，
+  并按两个请求频率中较高者排帧。一帧自带的字段都可以更新缓存。温度不参与完整状态的新鲜度判定。
+- `PollingPlan` 的各项默认为 `0`，表示不请求该项。P7 显式传入全零计划也会安排腕轴空闲保活；
+  `stop_polling()` 会同时停掉腕轴保活，建议在使能 P7 前先配置计划。
+- A7 Lite 配置上限为 400 Hz，其余为 500 Hz。实际反馈率以实测为准。
+- 只接受 `PollingPlan`；旧无参、数字和 `intervals={...}` 调用均已移除。
+  角度直接取自联合反馈，仍可用 `get_angles()` 只读缓存。无效配置在停掉旧计划前拒绝；
+  固件探测失败会报错，不切换查询策略。
 
 ## 整组目标与可选时延背压
 
-A7、A7lite、P7、H75 的 `_set_angles()` 及 A7lite 的 `set_mits()`、`set_csp_angles()`、
-`stream_joint_targets()` 均先完成全部编码，再将整组目标一次性加入 FIFO。七帧空间
-不足时整组抛 `queue.Full`，控制目标缓存也不更新。组内帧不会被其他排队命令插入；
-物理发送仍逐帧进行，故障可能产生已发送的前缀，并不保证七个电机同时执行。
+A7、A7lite、P7、H75 先完成整组位置校验和编码。启用联合反馈时，外部流式目标
+按轴分别准入 FIFO，直到最后一轴入队才返回；不同轴之间允许穿插补读等必要通信。
+总线阻塞、超时或取消可能只发出部分关节帧。出现异常后不要把一组位置视为已全部执行；
+`get_motion_health()` 提供实际发送帧数和组结果。停止时丢弃未发的位置目标，不丢读取和配置。
 
-默认只按容量准入，不过期、不合并、不自动丢弃旧目标。应用可为新提交的整组目标设置
-时间预算（秒）：
+不经过流式时隙的调用，包括 SDK 自有运动、停机保持、A7 Lite 的 `set_mits()` 以及未开启
+联合反馈的调用，保留整组 FIFO 准入。空间不足时整组抛 `queue.Full`，缓存不更新；
+组内帧连续派发，遇物理失败仍可能只发出前缀。
+普通 FIFO 批次默认只按容量准入；流式位置帧另有自己的时隙截止时间。应用还可设置
+更严格的目标年龄预算（秒）：
 
 ```python
 arm.set_motion_queue_policy(max_target_age_s=0.02)
@@ -71,12 +110,13 @@ arm.set_motion_queue_policy(max_target_age_s=None)  # 后续提交恢复容量�
   该异常和 `queue.Full`，暂停目标生产或降低提交速率，避免持续积累时延。
 - 已接纳、尚未开始发送的目标组若超过预算，整组失败且零帧发送。开始后不会因截止时间
   只发一半；物理故障或关闭仍可能中止剩余帧。因此预算约束的是开始发送前的年龄，
-  不承诺整个组的完成时刻。修改策略不会追溯修改已经入队的截止时间。
+  不承诺整个组的完成时刻。流式位置帧的预算约束到各轴各自的发送准入，
+  若预算一开始就不足以覆盖所有轴的时隙，整组直接拒绝。修改策略不追溯已有目标。
 - `last_outcome`、`last_sent_frames`、`last_frame_count`、`last_error` 描述最后一次已接纳的
   目标提交。返回 `None` 只表示成功入队；通过健康状态观察异步发送失败。
   `queue.failed`、`queue.expired` 为累计计数，可发现后续提交覆盖之前的失败。
 - `pending_fifo` 按帧计数；`in_flight_frames` 是当前正在处理的一组的总帧数。
-  `accepted/dispatched/failed/expired` 按提交计数，一组七帧只记一次。
+  `accepted/dispatched/failed/expired` 按 FIFO 提交计数；流式排程逐轴提交，普通批次一组记一次。
 - 使能、失能、模式、标定、查询和单电机停止/保持命令继续使用普通 FIFO，不受目标年龄
   策略丢弃。P7 心跳仅重发已成功发送的目标，跳过仍在等待或已失败的目标；过期后需
   提交新的有效目标才恢复对应心跳，SDK 不自动重新使能或重放过期动作。
@@ -132,5 +172,34 @@ A7 回复必须为对应 ID 的标准数据帧，DLC 与长度一致；短回复
 ## H75 接入
 
 H75 使用标准 CAN ID 路由，IQ24 协议由独立 H75Motor 编解码；不使用 A7 的浮点编码。
-七关节共用轮询线程和整组目标队列，沿用有界发现、回复匹配、关闭重试和运动取消。
+七关节共用轮询线程和逐轴流式调度，沿用有界发现、回复匹配、关闭重试和运动取消。
 抱闸、CSP 和电流单位等型号差异见 [H75 reference](zh/src/reference/h75/README.md)。
+
+## 共用高频接收与调度
+
+A7、A7 Lite、P7、H75 共用的周期调度器通过独立事件接收通知，CAN 接收线程不等待
+查询扫描持有的任务锁；逐任务重新读取单调时钟，保留周期相位，跳过错过的时隙。
+停止、重配置仍等待正在执行的任务完成，关闭仍确认线程退出。
+
+默认 CANTransport 后端使用不可变订阅快照，接收线程不再等待发送入队锁，也不为
+每帧重新复制回调元组。订阅变更仍串行处理；已取得旧快照的当前帧仍可能调用取消前
+的回调，与原约定相同。接收时刻继续取进入 transport 时的单调时间，不因处理延迟刷新。
+
+H75 后台查询也保留实际发送回执：尚未发出的查询不按电机回包超时释放并重复入队，
+回包预算从实际发送完成开始计时。H75 保留原 IQ24 编码、电流单位和公开接口。
+H75 的 SocketCAN 发送间隔为 200 µs（原 300 µs），其他后端沿用 300 µs；
+默认 `0x94` 联合查询目标为 300 Hz，温度仍为 0.5 Hz。显式配置独立寄存器查询时错开三个
+测量寄存器相位，避免对单个驱动器突发连续请求。见 [H75 状态读取](zh/src/reference/h75/state.md)。
+这些改动不改变 ROS 话题、消息字段、发布频率默认值，也不新增 ROS H75 支持。
+
+软件测频不代表物理带宽验收；逐字段查询与完整状态回包的带宽要求不同，不能对全部
+型号统一承诺 400 Hz。GC、线程调度、USB/CAN 适配器和固件回包都可能贡献尾延迟。
+基准及对比方式见 [benchmarks](../benchmarks/README.md)。
+
+## Software stop and selective cancellation
+
+A7/A7 Lite/P7 stop admission is latched until explicit recovery. Stop cancels unstarted motion receipts within the original FIFO, preserving reads/configuration order; claimed batches drain before measured hold targets. Failures remain observable and do not deliberately disable motors. Stale positions cannot confirm a current-position hold. Required P7 watchdog holds use the replaced hold target only.
+
+`resume()` requires complete fresh feedback and known enabled/fault-free motor state. It never enables disabled motors, homes, or replays cancelled targets. Resume uses cached state and sends no drive commands. Supply a new target after resume. Requires paired transport source supporting `cancel_endpoint(..., receipts=...)`.
+
+With `arm.start_polling(PollingPlan(joint_state_hz=300))`, Lite disables unsolicited reports and targets 300 Hz complete Type2 state. The requested rate also caps active Type24 report-OFF requests (maximum 400 Hz). A phased position write replaces only its own joint query. Missing Type2 replies do not create samples; following slots keep querying. For other position writes, reply credit requires an extra fresh Type2 sample beyond those owed to recent queries. Late ticks are skipped, and unsent queries do not accumulate. `stop_polling()` leaves unsolicited reports disabled after a report-OFF probe. The parameter bound is not a hardware throughput promise. Applications may deliberately use `gc.collect(); gc.freeze()` after initialization to reduce full-heap pauses, then unfreeze at shutdown and assess retained cyclic objects. SDK imports never change process-wide GC policy.
