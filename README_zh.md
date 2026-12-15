@@ -10,7 +10,7 @@ Python 3.10+；发行包名为 `linkerbot-arm`，导入名为 `linkerbot_arm`。
 
 ## 安装
 
-Arm 1.0.1 与 Transport 1.0.2 均发布后，安装正式版：
+Arm 1.0.1 发布到 PyPI 后，安装正式版：
 
 ```bash
 python -m pip install "linkerbot-arm[kinetix]==1.0.1"

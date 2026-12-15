@@ -1,2 +1,2 @@
 # Runtime dependency for source installs.
-linkerbot-transport[can]>=1.0.2,<2.0.0
+linkerbot-transport[can]>=1.0.1,<2.0.0

@@ -32,7 +32,7 @@ source .venv/bin/activate
 用于 PyPI Pinocchio 的独立 venv 仍会读取终端已有的 `PYTHONPATH` 和动态库搜索路径；已加载的 ROS 环境可能
 让 Python 3.13 误读 Jazzy 的 Python 3.12 扩展。安装后检查下面的解释器和模块路径。
 
-发布后推荐按版本安装；Arm 会自动解析 `linkerbot-transport[can]>=1.0.2,<2.0.0`：
+发布后推荐按版本安装；Arm 会自动解析 `linkerbot-transport[can]>=1.0.1,<2.0.0`：
 
 ```bash
 python -m pip install "linkerbot-arm[kinetix]==1.0.1"
@@ -40,7 +40,6 @@ python -m pip check
 ```
 
 开发时在源码根目录执行 `python -m pip install -e '.[kinetix]'`。
-Transport 1.0.2 尚未发布时，使用同批本地构建的 Transport wheel 一起安装。
 
 `kinetix` extra 声明 `pin>=4.1.0`，Python 模块名为 `pinocchio`；它只负责 pip 安装依赖，
 不启用或禁用 SDK 的运动学功能。

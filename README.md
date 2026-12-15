@@ -4,7 +4,7 @@ English | [简体中文](README_zh.md)
 
 All four arm models use `CANTransport` by default. Set
 `LINKERBOT_ARM_TRANSPORT=dispatcher` to explicitly use the low-level backend.
-Both backends require Transport 1.0.2 or later within the 1.x series.
+Both backends require Transport 1.0.1 or later within the 1.x series.
 Failed connections require closing and recreating the arm. See the
 [backend guide](docs/TRANSPORT.md) for installation, recovery and validation scope.
 
@@ -13,7 +13,7 @@ forward/inverse kinematics. Requires Python 3.10+. Install `linkerbot-arm` and i
 
 ## Installation
 
-After Arm 1.0.1 and Transport 1.0.2 are published, install the released SDK:
+After Arm 1.0.1 is published to PyPI, install the released SDK:
 
 ```bash
 python -m pip install "linkerbot-arm[kinetix]==1.0.1"

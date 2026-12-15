@@ -13,7 +13,7 @@
 
 - Use adaptive feedback for A7 and P7, active polling for A7 Lite, and combined position, velocity and current feedback for H75. H75 current is in amperes; torque remains unavailable.
 - Require an explicit plan in `start_polling(PollingPlan(...))`; replace public `get_feedback()` with snapshots. Use `set_angles()` for direct targets and `move_j()`, `move_p()` or `move_l()` for planned moves.
-- Require `linkerbot-transport[can]>=1.0.2,<2.0.0` for selective cancellation of queued motion sends.
+- Require `linkerbot-transport[can]>=1.0.1,<2.0.0` for selective cancellation of queued motion sends.
 
 ### Fixed
 

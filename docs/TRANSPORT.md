@@ -11,7 +11,7 @@ python -m pip install -e '.[kinetix]'
 python -m pip check
 ```
 
-Arm 1.0.1 的两个后端都依赖 `linkerbot-transport[can]>=1.0.2,<2.0.0`，由 pip 解析。新建 arm 对象时才打开 CAN 通道。
+Arm 1.0.1 的两个后端都依赖 `linkerbot-transport[can]>=1.0.1,<2.0.0`，由 pip 解析。新建 arm 对象时才打开 CAN 通道。
 
 ROS2 环境按 [ROS2 接入](ROS2.md) 使用系统兼容的运动学依赖，安装基础 arm，省略 `kinetix` extra。`linkerbot-arm-ros2-sdk` 的节点同样默认使用 `CANTransport`，沿用现有 PP 控制调用；这不增加 ROS2 的 MIT/CSP Topic 或 Service。
 
