@@ -10,10 +10,13 @@ MAX_VELOCITY = 50.0
 MIN_ACCELERATION = 1.0
 MAX_ACCELERATION = 50.0
 
+# Complete feedback target; a fresh position reply can satisfy a slot.
+_DEFAULT_FEEDBACK_INTERVAL_S = 1.0 / 300.0
+
 DEFAULT_POLL_INTERVALS: dict[SensorType, float] = {
-    SensorType.POSITION: 0.01,
-    SensorType.VELOCITY: 0.01,
-    SensorType.TORQUE: 0.05,
+    SensorType.POSITION: _DEFAULT_FEEDBACK_INTERVAL_S,
+    SensorType.VELOCITY: _DEFAULT_FEEDBACK_INTERVAL_S,
+    SensorType.TORQUE: _DEFAULT_FEEDBACK_INTERVAL_S,
     SensorType.TEMPERATURE: 1.0,
 }
 

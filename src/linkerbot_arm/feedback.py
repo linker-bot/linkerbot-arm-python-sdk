@@ -8,14 +8,15 @@ They must never be interpreted as Unix timestamps or ROS clock timestamps.
 import math
 import time
 from dataclasses import dataclass
+from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
 class JointFeedback:
     """Latest measured values for one joint; missing values start as NaN.
 
-    A7 fields arrive independently. A7lite and P7 V2 feedback frames replace
-    all three fields together. Control writes do not update these samples.
+    A7 float queries update fields independently; supported position-command
+    replies, A7lite and P7 V2 frames replace all three fields together. Control writes do not update these samples.
     """
 
     angle: float = math.nan
@@ -24,6 +25,8 @@ class JointFeedback:
     angle_received_at: float | None = None
     velocity_received_at: float | None = None
     torque_received_at: float | None = None
+    current: float = math.nan
+    current_received_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,17 +40,30 @@ class ArmFeedback:
 
     joints: tuple[JointFeedback, ...]
     connected: bool
+    # Names of the physical measurements required for a complete sample.
+    # Current in amperes is deliberately separate from torque in N·m.
+    measured_fields: tuple[
+        Literal["angle"], Literal["velocity"], Literal["torque", "current"]
+    ] = ("angle", "velocity", "torque")
+
+    def _joint_samples(self, joint: JointFeedback):
+        third = (
+            (joint.current, joint.current_received_at)
+            if self.measured_fields[2] == "current"
+            else (joint.torque, joint.torque_received_at)
+        )
+        return (
+            (joint.angle, joint.angle_received_at),
+            (joint.velocity, joint.velocity_received_at),
+            third,
+        )
 
     @property
     def oldest_received_at(self) -> float | None:
         """Oldest host monotonic reception time, or None for missing fields."""
         oldest = math.inf
         for joint in self.joints:
-            for received in (
-                joint.angle_received_at,
-                joint.velocity_received_at,
-                joint.torque_received_at,
-            ):
+            for _, received in self._joint_samples(joint):
                 if received is None or not math.isfinite(received):
                     return None
                 oldest = min(oldest, received)
@@ -73,11 +89,7 @@ class ArmFeedback:
         if not math.isfinite(now):
             return False
         for joint in self.joints:
-            for value, received in (
-                (joint.angle, joint.angle_received_at),
-                (joint.velocity, joint.velocity_received_at),
-                (joint.torque, joint.torque_received_at),
-            ):
+            for value, received in self._joint_samples(joint):
                 if (
                     not math.isfinite(value)
                     or received is None

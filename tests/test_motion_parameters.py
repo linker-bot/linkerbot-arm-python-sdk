@@ -3,7 +3,7 @@
 import struct
 from queue import Full
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import can
 import pytest
@@ -12,6 +12,7 @@ from linkerbot_arm import A7, P7, A7lite, StateError, ValidationError
 from linkerbot_arm.arm.a7.motor import A7Motor
 from linkerbot_arm.arm.a7_lite.motor import A7liteMotor
 from linkerbot_arm.arm.common.model import AccelerationState, VelocityState
+from linkerbot_arm.arm.p7.motor_v2 import MotorV2
 from linkerbot_arm.motion_timer import MotionTimer
 
 
@@ -153,3 +154,119 @@ def test_rejected_profile_write_preserves_cached_admitted_value(cls, field):
     dispatcher.send.side_effect = None
     getattr(motor, "set_" + field)(2.0)
     assert getattr(getattr(motor, "_control_" + field), field) == 2.0
+
+
+@pytest.fixture(params=[A7, P7])
+def deceleration_arm(request):
+    arm = request.param.__new__(request.param)
+    arm._motors = [Mock() for _ in range(7)]
+    arm._motion_timer = MotionTimer()
+    arm._closed = False
+    arm._closing = False
+    arm._stream_target_state = ([0.0] * 7, [0.0] * 7, 0.0)
+    yield arm
+    arm._motion_timer.cancel()
+
+
+def test_set_decelerations_updates_only_deceleration_for_all_joints(deceleration_arm):
+    arm = deceleration_arm
+    values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 50.0]
+    assert arm.set_decelerations(decelerations=values) is None
+
+    for motor, value in zip(arm._motors, values):
+        assert motor.method_calls == [call.set_deceleration(value)]
+    if isinstance(arm, P7):
+        assert arm._stream_target_state is None
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [],
+        [1.0] * 6,
+        [1.0] * 8,
+        *(
+            [1.0] * 6 + [bad]
+            for bad in (0.99, 50.01, float("nan"), float("inf"), -float("inf"))
+        ),
+    ],
+)
+def test_set_decelerations_rejects_invalid_group_before_any_write(
+    deceleration_arm, values
+):
+    arm = deceleration_arm
+    before = arm._stream_target_state
+    expected = ValueError if len(values) != 7 else ValidationError
+    with pytest.raises(expected):
+        arm.set_decelerations(values)
+
+    for motor in arm._motors:
+        assert motor.method_calls == []
+    assert arm._stream_target_state is before
+
+
+def test_set_decelerations_propagates_failure_without_sending_later_joints(
+    deceleration_arm,
+):
+    arm = deceleration_arm
+    error = Full("queue full")
+    arm._motors[2].set_deceleration.side_effect = error
+    with pytest.raises(Full) as caught:
+        arm.set_decelerations([10.0] * 7)
+    assert caught.value is error
+    for motor in arm._motors[:3]:
+        motor.set_deceleration.assert_called_once_with(10.0)
+    for motor in arm._motors[3:]:
+        assert motor.method_calls == []
+
+
+@pytest.mark.parametrize("state", ["moving", "closed", "closing"])
+def test_p7_set_decelerations_respects_configuration_guard(state):
+    arm = P7.__new__(P7)
+    arm._motors = [Mock() for _ in range(7)]
+    arm._motion_timer = MotionTimer()
+    if state == "moving":
+        arm._motion_timer._event.clear()
+    else:
+        setattr(arm, "_" + state, True)
+    try:
+        with pytest.raises(StateError):
+            arm.set_decelerations([10.0] * 7)
+        for motor in arm._motors:
+            assert motor.method_calls == []
+    finally:
+        arm._motion_timer.cancel()
+
+
+def test_a7_motor_deceleration_uses_legacy_0x21_float_command():
+    dispatcher = ProfileDispatcher()
+    motor = A7Motor(61, dispatcher)
+    motor.set_deceleration(12.5)
+
+    assert dispatcher.sent[-1].data == bytes([0x21]) + struct.pack("<f", 12.5)
+
+
+def test_p7_set_decelerations_preserves_v2_noop_and_acceleration_caches():
+    arm = P7.__new__(P7)
+    arm._motion_timer = MotionTimer()
+    dispatcher = ProfileDispatcher()
+    arm._motors = [A7Motor(mid, dispatcher) for mid in range(61, 66)] + [
+        MotorV2(mid, dispatcher) for mid in (66, 67)
+    ]
+    profiles = [AccelerationState(acceleration=10.0, timestamp=1) for _ in range(7)]
+    for motor, profile in zip(arm._motors, profiles):
+        motor._control_acceleration = profile
+
+    arm.set_decelerations([12.5] * 7)
+
+    assert [message.arbitration_id for message in dispatcher.sent] == list(
+        range(61, 66)
+    )
+    assert all(
+        message.data == bytes([0x21]) + struct.pack("<f", 12.5)
+        for message in dispatcher.sent
+    )
+    assert all(
+        motor._control_acceleration is profile
+        for motor, profile in zip(arm._motors, profiles)
+    )

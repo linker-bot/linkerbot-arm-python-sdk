@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from linkerbot_arm import PollingPlan
+
 
 def load(name):
     spec = importlib.util.spec_from_file_location(
@@ -64,6 +66,9 @@ class Arm:
     def move_j(self, target):
         self.events.append(("move_j", target))
 
+    def start_polling(self, plan):
+        self.events.append(("polling", plan))
+
     def stop_polling(self):
         self.events.append("stop_polling")
 
@@ -93,7 +98,10 @@ def test_default_smoke_stage_performs_no_control_writes(monkeypatch):
     tool, arm = load("h75_smoke"), Arm()
     monkeypatch.setattr(tool, "H75", lambda *a, **k: arm)
     assert tool.main(["--side", "left", "--interface", "can0"]) == 0
-    assert arm.events == ["close"]
+    assert arm.events == [
+        ("polling", PollingPlan(joint_state_hz=300, temperature_hz=0.5)),
+        "close",
+    ]
 
 
 @pytest.mark.parametrize("stage", ["enable", "jog", "home"])
@@ -106,7 +114,12 @@ def test_requested_operation_disables_and_closes(monkeypatch, stage):
         )
         == 0
     )
-    assert arm.events[:3] == ["velocity", "acceleration", "enable"]
+    assert arm.events[:4] == [
+        ("polling", PollingPlan(joint_state_hz=300, temperature_hz=0.5)),
+        "velocity",
+        "acceleration",
+        "enable",
+    ]
     assert arm.events[-2:] == ["disable", "close"]
     if stage == "jog":
         assert ("move_j", [0, 0, 0, 0.05, 0, 0, 0]) in arm.events

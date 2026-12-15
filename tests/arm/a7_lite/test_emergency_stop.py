@@ -58,6 +58,7 @@ def _make_arm(
         motor._temperature = TemperatureState(temperature=25.0, timestamp=now)
         motor._control_velocity = VelocityState(velocity=1.5, timestamp=now)
         motor._limit_spd = 2.5
+        motor._enabled = True
 
     arm = A7lite.__new__(A7lite)
     arm._motion_timer = MotionTimer()
@@ -83,41 +84,17 @@ def _mit_frames(sent: list[can.Message]) -> list[can.Message]:
 
 
 class TestEmergencyStopPerMode:
-    def test_all_pp_zeros_vel_max_7024(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(time, "sleep", lambda _s: None)
-        arm, dispatcher, motors = _make_arm([ControlMode.PP] * 7)
-
+    @pytest.mark.parametrize("mode", [ControlMode.PP, ControlMode.CSP])
+    def test_stop_writes_only_measured_positions(self, mode):
+        arm, dispatcher, motors = _make_arm([mode] * 7)
         arm.emergency_stop()
-
         writes = _register_writes(dispatcher.sent)
-        zero_writes = [
-            (mid, reg, struct.unpack("<f", val)[0])
-            for mid, reg, val in writes
-            if reg == 0x7024
-        ]
-        # The software stop remains latched until an explicit recovery.
-        assert [v for _, _, v in zero_writes] == pytest.approx([0.0] * 7)
-        assert arm._stopped
-        assert _mit_frames(dispatcher.sent) == []
-        assert not any(reg == 0x7017 for _, reg, _ in writes)
-
-    def test_all_csp_zeros_limit_spd_7017(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(time, "sleep", lambda _s: None)
-        arm, dispatcher, _motors = _make_arm([ControlMode.CSP] * 7)
-
-        arm.emergency_stop()
-
-        writes = _register_writes(dispatcher.sent)
-        limit_writes = [
-            (mid, reg, struct.unpack("<f", val)[0])
-            for mid, reg, val in writes
-            if reg == 0x7017
-        ]
-        assert [v for _, _, v in limit_writes] == pytest.approx([0.0] * 7)
-        assert arm._stopped
-        assert not any(reg == 0x7024 for _, reg, _ in writes)
+        assert len(writes) == 7
+        assert {register for _, register, _ in writes} == {0x7016}
+        assert [struct.unpack("<f", val)[0] for _, _, val in writes] == pytest.approx(
+            [motor.angle.angle for motor in motors]
+        )
+        assert arm._motion_timer._halted
         assert _mit_frames(dispatcher.sent) == []
 
     def test_all_mit_sends_type1_hold(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,36 +140,18 @@ class TestEmergencyStopPerMode:
         assert {(m.arbitration_id & 0xFF) for m in mit} == {61, 62, 63}
 
         writes = _register_writes(dispatcher.sent)
-        zero_pp = [
-            mid
-            for mid, reg, val in writes
-            if reg == 0x7024 and abs(struct.unpack("<f", val)[0]) < 1e-9
+        assert [(mid, reg) for mid, reg, _ in writes] == [
+            (mid, 0x7016) for mid in range(64, 68)
         ]
-        assert zero_pp == [64, 65, 66, 67]
-        assert not any(reg == 0x7017 for _, reg, _ in writes)
 
-    def test_mixed_csp_pp_uses_correct_registers(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(time, "sleep", lambda _s: None)
-        modes = [ControlMode.CSP] * 2 + [ControlMode.PP] * 5
-        arm, dispatcher, _motors = _make_arm(modes)
-
+    def test_mixed_csp_pp_holds_without_speed_writes(self):
+        arm, dispatcher, _motors = _make_arm(
+            [ControlMode.CSP] * 2 + [ControlMode.PP] * 5
+        )
         arm.emergency_stop()
-
-        writes = _register_writes(dispatcher.sent)
-        zero_csp = [
-            mid
-            for mid, reg, val in writes
-            if reg == 0x7017 and abs(struct.unpack("<f", val)[0]) < 1e-9
+        assert [(mid, reg) for mid, reg, _ in _register_writes(dispatcher.sent)] == [
+            (mid, 0x7016) for mid in range(61, 68)
         ]
-        zero_pp = [
-            mid
-            for mid, reg, val in writes
-            if reg == 0x7024 and abs(struct.unpack("<f", val)[0]) < 1e-9
-        ]
-        assert zero_csp == [61, 62]
-        assert zero_pp == [63, 64, 65, 66, 67]
         assert _mit_frames(dispatcher.sent) == []
 
     def test_mit_hold_uses_fallback_gains_when_never_commanded(
@@ -217,6 +176,6 @@ class TestEmergencyStopPerMode:
         arm.emergency_stop()
 
         writes = _register_writes(dispatcher.sent)
-        assert any(reg == 0x7024 for _, reg, _ in writes)
+        assert len(writes) == 7 and all(reg == 0x7016 for _, reg, _ in writes)
         assert not any(reg == 0x7017 for _, reg, _ in writes)
         assert _mit_frames(dispatcher.sent) == []

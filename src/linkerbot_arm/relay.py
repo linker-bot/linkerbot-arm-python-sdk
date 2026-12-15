@@ -29,6 +29,7 @@ class DataRelay(Generic[T]):
         self._request_lock = threading.Lock()
         self._sink: Callable[[T], None] | None = None
         self._notifications: dict[threading.Event, Callable[[], None]] = {}
+        self._pending: _PendingRequest | None = None
 
     def snapshot(self) -> T | None:
         """Return the most recently pushed value, or None."""
@@ -82,14 +83,17 @@ class DataRelay(Generic[T]):
         """
         if not self._request_lock.acquire(blocking=False):
             return None
-        waiter = self._register_notified_waiter(notify)
+        # A scheduler never blocks on Event.wait(). Keep its result in a small
+        # shared-lock slot instead of allocating an Event/Condition per poll.
+        pending = _PendingRequest(self, notify)
+        with self._lock:
+            self._pending = pending
         try:
-            send()
+            pending.send_receipt = send()
         except BaseException:
-            self._discard_waiter(waiter)
-            self._request_lock.release()
+            pending.cancel()
             raise
-        return _PendingRequest(self, waiter)
+        return pending
 
     @staticmethod
     def _validate_timeout(timeout_s: float) -> None:
@@ -148,7 +152,15 @@ class DataRelay(Generic[T]):
             self._waiters.clear()
             notifications = tuple(self._notifications.values())
             self._notifications.clear()
+            pending = self._pending
+            if pending is not None:
+                # Detach before notifying: a second push must not overwrite
+                # the first response before the scheduler consumes it.
+                pending._data = data
+                self._pending = None
 
+        if pending is not None:
+            pending._notify()
         for notify in notifications:
             notify()
 
@@ -161,22 +173,32 @@ class DataRelay(Generic[T]):
 
 
 class _PendingRequest:
-    def __init__(self, relay, waiter):
-        self._relay, self._waiter = relay, waiter
+    __slots__ = ("_relay", "_notify", "_data", "_released", "send_receipt")
+
+    def __init__(self, relay, notify):
+        self._relay, self._notify = relay, notify
+        self._data = _SENTINEL
         self._released = False
+        self.send_receipt = None
 
     @property
     def done(self):
-        return self._waiter[0].is_set()
+        with self._relay._lock:
+            return self._data is not _SENTINEL
 
     def cancel(self):
-        if not self._released:
-            self._relay._discard_waiter(self._waiter)
-            self._released = True
-            self._relay._request_lock.release()
+        with self._relay._lock:
+            if not self._released:
+                if self._relay._pending is self:
+                    self._relay._pending = None
+                self._released = True
+                self._relay._request_lock.release()
 
     def result(self):
         try:
-            return self._relay._wait_for(self._waiter, 0)
+            with self._relay._lock:
+                if self._data is _SENTINEL:
+                    raise TimeoutError("No data received within 0ms")
+                return self._data
         finally:
             self.cancel()

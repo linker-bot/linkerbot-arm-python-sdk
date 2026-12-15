@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from linkerbot_arm import A7, P7, A7lite, ControlMode, Pose
+from linkerbot_arm import A7, P7, A7lite, ControlMode, PollingPlan, Pose
 from linkerbot_arm.arm import State, WayPoint
 from linkerbot_arm.arm.a7.motor import A7Motor
 from linkerbot_arm.arm.p7.motor_v2 import MotorV2
@@ -106,30 +106,48 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                 "_all_modes_are",
                 "_any_mode_is",
                 "_hold_mit_joint",
-                "_enable",
                 "_hold_position",
                 "_hold_joint",
                 "_hold_all_joints",
-                "_refresh_home_recovery",
                 "_require_target_admission",
                 "_require_connection",
                 "_require_motion_admission",
+                "_require_csp_motion",
+                "_csp_start_angles",
+                "_csp_profiles",
+                "_require_legacy_motion",
+                "_run_csp_point",
                 "_admit_point_target",
                 "_validate_mit_joint",
                 "set_control_modes",
                 "set_mits",
                 "stream_joint_targets",
+                "set_angles",
                 "set_csp_angles",
                 "set_limit_spds",
                 "get_limit_spds",
-                "get_feedback",
+                "_read_feedback",
+                "start_polling",
+                "stop_polling",
             }
         else:
             additions = {
-                "A7": {"get_feedback"},
-                "A7Motor": {"_consume_poll", "_prepare_angle", "_send_checked"},
+                "A7": {"_read_feedback", "set_angles", "set_decelerations"},
+                "A7Motor": {
+                    "_consume_poll",
+                    "_prepare_angle",
+                    "_send_checked",
+                    "_read_packed_ranges",
+                    "_begin_poll",
+                    "_probe_current_feedback",
+                    "_start_combined_polling",
+                    "_start_polling",
+                },
                 "A7liteMotor": {"_prepare_angle", "_prepare_mit", "_send_checked"},
                 "MotorV2": {
+                    "_poll_complete_state",
+                    "_start_planned_polling",
+                    "_probe_state_query",
                     "_prepare_angle",
                     "_heartbeat_once",
                     "_build_ptm_frame",
@@ -139,7 +157,9 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                     "set_position_kd",
                 },
                 "P7": {
-                    "get_feedback",
+                    "set_angles",
+                    "_read_feedback",
+                    "set_decelerations",
                     "_ensure_v2_ptm_mode",
                     "_ensure_v2_current_loop_patch",
                     "_require_target_connection",
@@ -156,5 +176,9 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                     # Keep the frozen baseline and all public signatures intact.
                     assert name not in methods
                     continue
+                if cls in (A7, P7) and name == "start_polling":
+                    signature = (
+                        f"(self, plan: {PollingPlan.__module__}.PollingPlan) -> None"
+                    )
                 assert methods[name] == signature, name
             assert methods.keys() - expected["methods"].keys() == additions

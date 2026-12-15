@@ -9,15 +9,16 @@ H75 为七自由度机械臂，使用维一 CAN 协议和 IQ24 大端编码。
 完成 [CAN 配置](../can.md)。H75 使用经典 CAN，波特率为 1 Mbps。
 
 ```python
-from linkerbot_arm import H75
+from linkerbot_arm import H75, PollingPlan
 
 with H75(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=0.5))
     print(arm.get_angles())       # 关节 rad
     print(arm.get_currents())     # 电流 A
     print(arm.get_pose())         # TCP 位姿
 ```
 
-构造会检查七个电机、读取初始状态并启动轮询，不自动使能、松闸或标零。
+构造会检查七个电机并读取初始状态，不自动启动轮询、使能、松闸或标零。
 导入 `H75` 不加载 Pinocchio；创建 H75 或独立运动学模型时需要 Pinocchio。
 
 | 构造参数 | 默认值 | 说明 |
@@ -57,7 +58,9 @@ CAN ID：左臂 `61–67`，右臂 `51–57`，按 J1–J7 排列；Python 列�
 | `enable()` | 清错、选择模式、使能、松闸；中途失败尝试抱闸和失能，保留原始异常 |
 | `disable()` | 取消后续运动提交，先抱闸再失能；抱闸发送失败时不发送该关节失能；继续处理其他关节并报告错误 |
 | `reset_error()` | 向各电机发送清错指令 |
-| `emergency_stop()` | 取消后续运动提交，整组提交缓存角度作为保持目标；不自动抱闸或失能 |
+| `set_angles(angles)` | PP / CSP 下提交一个七轴位置目标，要求使能，单位 rad |
+| `emergency_stop()` | 锁住运动并取消待发目标；尝试保持新鲜实测位置，保留轮询和使能 |
+| `resume()` | 七轴使能且反馈新鲜时发送当前位置保持，发送成功后解锁；不回零 |
 | `home()` | 移动到七个零角度，支持 PP / CSP；不是标零 |
 | `home_cancellable(cancel_event)` | 可取消等待的回零；停止电机仍需调用停止或失能 |
 | `calibrate_zero()` | 要求失能且无 SDK 运动；发送标零和保存指令，会改变 EEPROM |

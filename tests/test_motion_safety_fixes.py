@@ -12,7 +12,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from linkerbot_arm import A7, P7, A7lite, Pose, StateError, ValidationError
+from linkerbot_arm import (
+    A7,
+    P7,
+    A7lite,
+    JointFeedback,
+    Pose,
+    StateError,
+    ValidationError,
+)
 from linkerbot_arm.arm.a7.motor import A7Motor
 from linkerbot_arm.arm.a7_lite.motor import A7liteMotor, CommType
 from linkerbot_arm.arm.common import ControlMode
@@ -69,6 +77,10 @@ def make_arm(kinetix_module):
             motor._torque = TorqueState(torque=0, timestamp=now)
             motor._temperature = TemperatureState(temperature=25, timestamp=now)
             motor._limit_spd = 0.5
+            motor._enabled = True
+            motor._feedback = JointFeedback(
+                position, 0.0, 0.0, time.monotonic(), time.monotonic(), time.monotonic()
+            )
             if isinstance(motor, A7Motor):
                 motor._read_register_float = lambda *args: position
         arm._kx = SimpleNamespace(
@@ -397,11 +409,10 @@ def test_lite_stop_latches_all_external_target_entries(make_arm, mode):
         with pytest.raises(StateError):
             operation()
     assert len(dispatcher.sent) == count
-    assert arm._stopped
-    if mode == ControlMode.PP:
-        assert arm.get_control_velocities() == [0] * 7
-    if mode == ControlMode.CSP:
-        assert arm.get_limit_spds() == [0] * 7
+    assert arm._motion_timer._halted
+    assert arm.get_control_velocities() == [0.5] * 7
+    assert arm.get_limit_spds() == [0.5] * 7
+    assert count == 7
 
 
 def test_lite_zero_mit_gains_use_hold_minimums(make_arm):
@@ -415,75 +426,17 @@ def test_lite_zero_mit_gains_use_hold_minimums(make_arm):
     assert all((m.arbitration_id >> 24) == CommType.Type1 for m in dispatcher.sent)
 
 
-def test_lite_enable_restores_only_after_current_hold(make_arm, monkeypatch):
+def test_lite_home_is_rejected_until_explicit_resume(make_arm):
     arm, dispatcher = make_arm(A7lite, position=0.2)
-    monkeypatch.setattr("linkerbot_arm.arm.a7_lite.a7_lite.time.sleep", lambda _: None)
     arm.emergency_stop()
-    arm.set_velocities([0.4] * 7)  # Stage configuration; must not undo the stop.
-    assert arm.get_control_velocities() == [0] * 7
     dispatcher.sent.clear()
-    arm.enable()
-    assert not arm._stopped
-    assert arm.get_control_angles() == [0.2] * 7
-    assert arm.get_control_velocities() == [0.4] * 7
-    arm._set_angles([0] * 7)
-
-
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_lite_home_recovery_keeps_targets_blocked_until_success(
-    make_arm, monkeypatch, cancelled
-):
-    arm, _ = make_arm(A7lite, position=0.2)
-    monkeypatch.setattr("linkerbot_arm.arm.a7_lite.a7_lite.time.sleep", lambda _: None)
-    arm.emergency_stop()
+    with pytest.raises(StateError, match="resume"):
+        arm.home(blocking=False)
+    assert not dispatcher.sent
+    arm.resume()
+    assert not dispatcher.sent
     arm.home(blocking=False)
-    assert arm.is_moving() and arm._stopped
-    with pytest.raises(StateError, match="stopped"):
-        arm._set_angles([0.1] * 7)
-    if cancelled:
-        arm.disable()
-        with pytest.raises(StateError, match="stopped"):
-            arm._set_angles([0.1] * 7)
-        arm.enable()
-    else:
-        arm._motion_timer._on_done(arm._motion_timer._generation)
-    arm._set_angles([0.1] * 7)
-    assert not arm._stopped
-
-
-def test_lite_failed_resume_relatches_and_does_not_admit_external_target(
-    make_arm, monkeypatch
-):
-    arm, _ = make_arm(A7lite, position=0.2)
-    monkeypatch.setattr("linkerbot_arm.arm.a7_lite.a7_lite.time.sleep", lambda _: None)
-    arm.emergency_stop()
-    arm._motors[3].enable = Mock(side_effect=RuntimeError("enable failed"))
-    with pytest.raises(RuntimeError, match="enable failed"):
-        arm.enable()
-    assert arm._stopped and arm.get_control_velocities() == [0] * 7
-    with pytest.raises(StateError, match="stopped"):
-        arm._set_angles([1] * 7)
-
-
-def test_lite_cancellable_recovery_reinstates_zero_cap_before_return(
-    make_arm, monkeypatch
-):
-    arm, _ = make_arm(A7lite, position=0.2)
-    monkeypatch.setattr("linkerbot_arm.arm.a7_lite.a7_lite.time.sleep", lambda _: None)
-    arm.emergency_stop()
-    cancel = threading.Event()
-    original = arm.get_control_velocities
-
-    def cancel_during_admission():
-        cancel.set()
-        return original()
-
-    arm.get_control_velocities = cancel_during_admission
-    arm.home_cancellable(cancel)
-    assert arm._stopped and not arm._recovering_home
-    assert original() == [0.0] * 7
-    with pytest.raises(StateError, match="stopped"):
-        arm._set_angles([0] * 7)
+    assert len(dispatcher.sent) == 7
 
 
 @pytest.mark.parametrize("limit_count", [0, 6, 8])
@@ -547,23 +500,9 @@ def test_p7_stream_derivatives_remain_bounded_across_variable_periods(
         step(period, 5 * direction * (-1 if index % 2 else 1))
 
 
-def test_lite_enable_after_completed_nonblocking_home_refreshes_recovery(
-    make_arm, monkeypatch
-):
-    arm, _ = make_arm(A7lite, position=0.2)
-    monkeypatch.setattr("linkerbot_arm.arm.a7_lite.a7_lite.time.sleep", lambda _: None)
-    arm.emergency_stop()
-    arm.home(blocking=False)
-    assert arm._recovering_home
-    arm._motion_timer._on_done(arm._motion_timer._generation)
-    arm.enable()
-    assert not arm._stopped and not arm._recovering_home
-    arm._set_angles([0.1] * 7)
-
-
-@pytest.mark.parametrize("failure", ["cap", "hold_send", "unknown", "nonfinite"])
+@pytest.mark.parametrize("failure", ["hold_send", "unknown", "nonfinite"])
 @pytest.mark.parametrize("fallback_failure", [False, True])
-def test_lite_failed_stop_requests_disable_and_continues_other_joints(
+def test_lite_failed_stop_preserves_enable_and_continues_other_joints(
     make_arm, failure, fallback_failure, caplog
 ):
     arm, dispatcher = make_arm(A7lite, position=0.2)
@@ -578,7 +517,7 @@ def test_lite_failed_stop_requests_disable_and_continues_other_joints(
     else:
         send = dispatcher.send
         failed = False
-        register = 0x7024 if failure == "cap" else 0x7016
+        register = 0x7016
 
         def fail_once(frame):
             nonlocal failed
@@ -598,26 +537,18 @@ def test_lite_failed_stop_requests_disable_and_continues_other_joints(
         side_effect=RuntimeError("fallback failure") if fallback_failure else disable
     )
     error_type = {
-        "cap": RuntimeError,
         "hold_send": RuntimeError,
         "unknown": StateError,
         "nonfinite": ValidationError,
     }[failure]
     with pytest.raises(error_type) as raised:
         arm.emergency_stop()
-    if failure in ("cap", "hold_send"):
+    if failure == "hold_send":
         assert raised.value is original
-    motor.disable.assert_called_once()
-    assert arm._stopped
-    if fallback_failure:
-        assert "Stop disable fallback failed" in caplog.text
-    else:
-        assert any(
-            (frame.arbitration_id & 0xFF) == 61
-            and (frame.arbitration_id >> 24) == CommType.Type4
-            for frame in dispatcher.sent
-        )
-    # All six other joints still receive both zero cap and measured hold.
+    motor.disable.assert_not_called()
+    assert arm._motion_timer._halted
+    assert "Software stop failed" in caplog.text
+    # All six other joints still receive a measured hold.
     for mid in range(62, 68):
         assert (
             len(
@@ -627,7 +558,7 @@ def test_lite_failed_stop_requests_disable_and_continues_other_joints(
                     if frame.arbitration_id & 0xFF == mid
                 ]
             )
-            == 2
+            == 1
         )
 
 

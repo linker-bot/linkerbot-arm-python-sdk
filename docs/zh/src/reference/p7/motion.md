@@ -1,5 +1,9 @@
 # 运动控制
 
+`set_angles(q)` 提交一组七轴弧度目标，不生成 SDK 轨迹。规划运动执行中或停止锁存时拒绝外部目标。
+`move_j(q)` 给关节终点；`move_p(pose)` 对末端终点求逆解，路径不保证直线；`move_l(pose)` 规划末端直线路径。
+直接目标使用前五轴 PP、末两轴 PTM；连续目标的轨迹由调用方生成。
+
 P7 的索引 `0–4` 为 V1 电机，索引 `5–6` 为 V2 电机。V2 的 PTM 位置环没有驱动端轨迹生成器，
 `move_j()` / `move_p()` / `move_l()` 通过主机路点控制七轴。执行期间临时提高驱动端速度、加速度设置，结束后恢复；
 `move_j()` / `move_p()` 的主机轨迹仍按调用前配置的关节速度、加速度规划。
@@ -11,9 +15,10 @@ P7 的索引 `0–4` 为 V1 电机，索引 `5–6` 为 V2 电机。V2 的 PTM �
 其调用语义与 `move_j()` 相同。
 
 ```python
-from linkerbot_arm import P7
+from linkerbot_arm import P7, PollingPlan
 
 with P7(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.set_velocities([0.3] * 7)
     arm.set_accelerations([5.0] * 7)
     arm.enable()

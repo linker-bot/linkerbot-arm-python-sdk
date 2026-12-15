@@ -9,10 +9,14 @@ from scipy.spatial.transform import Rotation as R
 
 from linkerbot_arm.feedback import ArmFeedback, read_feedback
 from linkerbot_arm._transport import arm_dispatcher, close_arm, exit_arm
-from linkerbot_arm._transport.targets import ArmMotionQueueMixin, submit_targets
+from linkerbot_arm._transport.targets import (
+    ArmMotionQueueMixin,
+    start_feedback_slots,
+    stop_feedback_slots,
+    submit_targets,
+)
 from linkerbot_arm.arm.a7.motor import A7Motor, SensorType
 from linkerbot_arm.arm.p7.consts import (
-    DEFAULT_POLL_INTERVALS,
     MAX_ACCELERATION,
     MAX_VELOCITY,
     MIN_ACCELERATION,
@@ -47,6 +51,8 @@ from linkerbot_arm.arm.common._stream import (
 from linkerbot_arm.comm import CanInterface, CANMessageDispatcher
 from linkerbot_arm.exceptions import StateError, ValidationError
 from linkerbot_arm.motion_timer import CancellableHomeMixin, MotionTimer
+from linkerbot_arm.polling import PollingPlan, _validate_polling_plan
+from linkerbot_arm.snapshot import _ArmSnapshotMixin
 
 # Joint-space waypoint streaming interval (matches A7's move_l interval).
 # 10 ms = 100 Hz; chosen to fit within current CAN dispatcher send-interval
@@ -80,7 +86,7 @@ def _guard_configuration(method):
     return wrapper
 
 
-class P7(ArmMotionQueueMixin, CancellableHomeMixin):
+class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     """7-DoF arm with two motor variants on a single CAN bus.
 
     Joints 0-4 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte
@@ -147,7 +153,9 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
                     raise StateError(
                         f"{describe_motor(motor._id)} did not report initial data."
                     )
-            self.start_polling()
+            for motor in self._motors:
+                if isinstance(motor, MotorV2):
+                    motor._probe_state_query()
 
     def _check_motors(self) -> None:
         check_motors(self._motors)
@@ -175,15 +183,42 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
         """CAN interface this arm is bound to."""
         return self._can_dispatcher.can_interface
 
-    def start_polling(self, intervals: dict[SensorType, float] | None = None) -> None:
+    def start_polling(self, plan: PollingPlan) -> None:
+        """Start the requested polling and keep the idle wrist watchdog serviced."""
+        _validate_polling_plan(plan, model="P7")
+        self._require_target_connection()
+        combined_interval = 1 / plan.joint_state_hz if plan.joint_state_hz else None
+        poll_intervals = {}
+        if plan.temperature_hz:
+            poll_intervals[SensorType.TEMPERATURE] = 1 / plan.temperature_hz
         if self._polling:
             self.stop_polling()
-        poll_intervals = intervals if intervals is not None else DEFAULT_POLL_INTERVALS
-        for motor in self._motors:
-            motor.start_polling(poll_intervals)
+        started = []
+        slots = None
+        try:
+            if combined_interval is not None:
+                slots = start_feedback_slots(
+                    self._can_dispatcher, combined_interval, self._motors, layout="p7"
+                )
+            # FA includes temperature; a single stream satisfies both.
+            wrist_rate = max(plan.joint_state_hz, plan.temperature_hz)
+            for motor in self._motors:
+                if isinstance(motor, MotorV2):
+                    started.append(motor)
+                    motor._start_planned_polling(1 / wrist_rate if wrist_rate else None)
+                elif combined_interval is not None or poll_intervals:
+                    started.append(motor)
+                    motor._start_polling(poll_intervals, combined_interval)
+        except BaseException:
+            if slots is not None:
+                slots.close()
+            for motor in started:
+                motor.stop_polling()
+            raise
         self._polling = True
 
     def stop_polling(self) -> None:
+        stop_feedback_slots(getattr(self, "_can_dispatcher", None))
         for motor in self._motors:
             motor.stop_polling()
         self._polling = False
@@ -201,40 +236,72 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
 
     @_guard_configuration
     def enable(self) -> None:
-        self._reset_stream_target()
-        self.reset_error()
-        control_mode = (
-            self._control_mode if self._control_mode is not None else ControlMode.PP
-        )
-        self.set_control_mode(control_mode)
-        for motor in self._motors:
-            motor.enable()
+        with self._motion_timer._lock:
+            with self._holding_targets():
+                self._reset_stream_target()
+                self.reset_error()
+                control_mode = (
+                    self._control_mode
+                    if self._control_mode is not None
+                    else ControlMode.PP
+                )
+                self.set_control_mode(control_mode)
+                if getattr(self._motion_timer, "_halted", False):
+                    for motor in self._motors:
+                        motor.set_angle(self._fresh_hold_angle(motor))
+                for motor in self._motors:
+                    motor.enable()
 
-        time.sleep(0.1)
+                time.sleep(0.1)
+            # Enabling a drive does not release a software stop.
 
     def disable(self) -> None:
         with self._motion_timer._lock:
-            self._motion_timer.cancel()
+            was_halted = getattr(self._motion_timer, "_halted", False)
+            self._pause_motion_targets()
             self._reset_stream_target()
             disable_motors(self._motors)
+            if not was_halted:
+                self._release_motion_targets()
 
     def reset_error(self) -> None:
         for motor in self._motors:
             motor.reset_error()
 
     def emergency_stop(self) -> None:
+        """Latch admission, cancel queued targets and request a measured hold."""
         with self._motion_timer._lock:
-            self._motion_timer.cancel()
-            self._reset_stream_target()
-            # Use cached ``motor.angle`` (refreshed by each motor's own polling
-            # or feedback path) rather than per-motor _read_register_float, which
-            # only A7Motor supports. Setting the current angle as the target
-            # tells each motor to "hold here".
-            for motor in self._motors:
-                motor.set_angle(motor.angle.angle)
+            self._pause_motion_targets()
+            reset = getattr(self, "_reset_stream_target", None)
+            if reset is not None:
+                reset()
+            errors = []
+            with self._holding_targets():
+                for motor in self._motors:
+                    if not getattr(motor, "_enabled", False):
+                        continue
+                    try:
+                        motor.set_angle(self._fresh_hold_angle(motor))
+                    except Exception as error:
+                        errors.append(error)
+                if errors:
+                    raise errors[0]
+
+    def set_angles(self, angles: list[float]) -> None:
+        """Submit one seven-joint position target in radians, without planning."""
+        with self._motion_timer._lock:
+            self._require_direct_target()
+            validate_target(self, angles)
+            submit_targets(
+                (
+                    motor._prepare_angle(angle)
+                    for motor, angle in zip(self._motors, angles)
+                ),
+                use_feedback_slot=True,
+            )
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
-        """Admit one FIFO batch; external targets follow configured joint limits.
+        """Admit one position batch; external targets follow configured joint limits.
 
         The first external cycle seeds from measured positions without moving.
         Later cycles bound target velocity and acceleration using actual elapsed
@@ -247,6 +314,8 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
         """
         with self._motion_timer._lock:
             self._require_target_connection()
+            if getattr(self._motion_timer, "_halted", False):
+                raise StateError("Motion stopped; call resume() before new targets")
             validate_target(self, angles, check_limits=check_limits)
             owned = self._motion_timer._is_worker_thread()
             if self.is_moving() and not owned:
@@ -274,8 +343,11 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
             accepted = angles if owned else state[0]
             validate_target(self, accepted, check_limits=check_limits)
             submit_targets(
-                motor._prepare_angle(angle)
-                for motor, angle in zip(self._motors, accepted)
+                (
+                    motor._prepare_angle(angle)
+                    for motor, angle in zip(self._motors, accepted)
+                ),
+                use_feedback_slot=not owned,
             )
             self._stream_target_state = state
 
@@ -360,7 +432,27 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin):
             motor.set_acceleration(acceleration)
             motor.set_deceleration(acceleration)
 
-    def get_feedback(self) -> ArmFeedback:
+    @_guard_configuration
+    def set_decelerations(self, decelerations: list[float]) -> None:
+        """Set V1 drive deceleration limits without changing acceleration.
+
+        P7's V2 PTM joints do not have a drive-side deceleration setting; their
+        ``set_deceleration`` implementation remains an intentional no-op.
+        """
+        if len(decelerations) != len(self._motors):
+            raise ValueError(
+                f"Decelerations count must be {NUM_JOINTS}, got {len(decelerations)}"
+            )
+        for i, deceleration in enumerate(decelerations):
+            if not (MIN_ACCELERATION <= deceleration <= MAX_ACCELERATION):
+                raise ValidationError(
+                    f"Joint {i} deceleration {deceleration} out of range "
+                    f"[{MIN_ACCELERATION}, {MAX_ACCELERATION}]"
+                )
+        for motor, deceleration in zip(self._motors, decelerations):
+            motor.set_deceleration(deceleration)
+
+    def _read_feedback(self) -> ArmFeedback:
         """Read cached measured joints with monotonic reception times, without I/O."""
         return read_feedback(self)
 

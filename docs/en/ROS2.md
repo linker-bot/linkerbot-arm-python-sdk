@@ -31,7 +31,7 @@ The loader first uses importable `linkerbot_arm`, then checks `LINKERBOT_ARM_SRC
 export LINKERBOT_ARM_SRC=/absolute/path/to/linkerbot-arm-python-sdk/src
 ```
 
-The repository root is also accepted, but source variables do not override an importable SDK. Restart after changing the source. The loader does not use the old aggregate `linkerbot` namespace. The node checks `home_cancellable` and `get_feedback` before opening CAN.
+The repository root is also accepted, but source variables do not override an importable SDK. Restart after changing the source. The loader does not use the old aggregate `linkerbot` namespace. The node checks `home_cancellable` and `wait_for_snapshot` before opening CAN.
 
 `CANTransport` is the default backend. Set `LINKERBOT_ARM_TRANSPORT=dispatcher` before starting a new node to select the low-level dispatcher. See [Communication Backends](../TRANSPORT.md). This affects only new instances and does not automatically restore motion after faults.
 
@@ -41,7 +41,7 @@ The repository root is also accepted, but source variables do not override an im
 - Enable, disable, speed, and mode configuration wait for physical send receipts and propagate failure. A receipt means the backend accepted the send, not that the motor executed it.
 - ROS2 configures speed in a lifecycle worker, retains the latest valid pending target, and drops stale targets without blocking the single-threaded executor.
 - P7 streaming applies SDK velocity/acceleration limits. The first frame holds measured position and repeated input is required. External targets are rejected during SDK host trajectories.
-- A7 Lite software stop remains latched until explicit enabling or successful homing; it does not recover automatically after two seconds.
+- Software stop stays latched until explicit `resume`; enable and home are separate services.
 
 While ordinary lifecycle tasks are busy, other ordinary services fail and streamed targets are not admitted. Stop services can cancel work and clear pending targets; the original request fails. Stop response time still depends on SDK calls and worker exit. During speed configuration, only the latest valid target is retained.
 
@@ -53,7 +53,7 @@ Existing `home(blocking=...)` and `move_j(..., blocking=...)` remain compatible.
 
 ## Feedback and Checks
 
-ROS2 uses `get_feedback()` to validate position, velocity, and torque across seven joints. Missing, non-finite, or stale fields, SDK closure, or a bus fault pause JointState. Publication resumes with complete fresh feedback. The pause itself does not send stop or disable commands.
+ROS 2 publishes when a new complete seven-joint snapshot arrives. A separate monitor reports stale or missing fields; it requests a software stop if enabled. No old samples are republished.
 
 The SDK retains original host reception times, so repeated caches do not refresh age. ROS2 conservatively maps the oldest published field to its timestamp; this is not synchronized hardware sampling time. `get_angles()` / `get_velocities()` / `get_torques()` remain cached array interfaces without freshness guarantees. See [Feedback API](../FEEDBACK.md).
 

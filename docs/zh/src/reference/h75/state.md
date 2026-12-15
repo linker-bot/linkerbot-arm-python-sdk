@@ -3,9 +3,10 @@
 H75 反馈提供角度、速度、电流和温度。电流不等于关节扭矩；当前没有可靠的 Nm 换算参数。
 
 ```python
-from linkerbot_arm import H75
+from linkerbot_arm import H75, PollingPlan
 
 with H75("left", "can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=0.5))
     print(arm.get_angles())
     print(arm.get_currents())
     state = arm.get_state()
@@ -39,27 +40,12 @@ with H75("left", "can0") as arm:
 
 ## 轮询
 
-| 反馈 | 默认间隔 |
-| --- | --- |
-| 角度 | 50 ms |
-| 速度 | 100 ms |
-| 电流 | 200 ms |
-| 温度 | 2 s |
+连接后不自动轮询。显式计划的 `joint_state_hz` 通过 `0x94` 在同一回包中更新位置、速度和电流。启动时逐轴验证完整应答，失败即报错；运行中缺失会记录错误并继续查询。位置命令的确认帧不算测量。
 
-同一机械臂的轮询共用一个后台线程。间隔是调度目标，不是最大延迟保证；
-通信超时、排队和断线会使缓存变旧。读取缓存成功不能证明连接在线。
+联合帧的编码分辨率由电机配置决定。以减速比 100、6000 RPM、45 A 满量程为例，位置每刻度约 0.000055°、速度约 0.022°/s、电流约 2.75 mA；电流不能当作力矩。
 
-```python
-from linkerbot_arm.arm.h75 import SensorType
+`temperature_hz` 单独安排温度读取。`current_hz` 不高于 `joint_state_hz` 时复用联合帧的电流，否则额外用 `0x04` 查询。角度没有单独的整臂轮询配置。`stop_polling()` 停止查询，失能需调用 `disable()`。配置频率是调度目标。
 
-arm.start_polling({
-    SensorType.POSITION: 0.05,
-    SensorType.VELOCITY: 0.1,
-    SensorType.CURRENT: 0.2,
-    SensorType.TEMPERATURE: 2.0,
-})
-```
-
-`start_polling()` 替换当前查询周期；`stop_polling()` 停止查询但不失能。
-读取按电机 ID 和命令字匹配回复，并拒绝不匹配的帧类型或不完整数据。
-同一寄存器没有事务序号，无法在协议层区分极晚到达的同地址旧回复。
+SocketCAN 后端对 H75 的发送间隔由 300 µs 调整为 200 µs；其他后端保留原间隔。
+更短的间隔可能让驱动器漏回包，不能只依据总线占用率决定。高频验收应分别统计
+七轴各字段的实际更新率和最长缺口，并检查启动与停止后的单次寄存器读取是否正常。

@@ -272,7 +272,7 @@ def test_stop_during_blocked_planning_cancels_without_waiting_for_planner(rig):
 
 
 @pytest.mark.parametrize("rig", [A7lite], indirect=True)
-def test_cleanup_cannot_override_lite_emergency_zero_speed_hold(rig, monkeypatch):
+def test_cleanup_restores_profiles_without_overwriting_stop_hold(rig, monkeypatch):
     first_target = threading.Event()
     hold_started, release_hold = threading.Event(), threading.Event()
     errors = []
@@ -292,16 +292,21 @@ def test_cleanup_cannot_override_lite_emergency_zero_speed_hold(rig, monkeypatch
         motor.angle = SimpleNamespace(angle=0.0)
         motor.control_velocity = SimpleNamespace(velocity=0.5)
 
-        def configure(value, motor=motor, i=i):
+        motor._enabled = True
+
+        def configure(value, motor=motor):
             motor.control_velocity.velocity = value
-            if value == 0 and i == 0:
+
+        def hold(value, i=i):
+            assert value == 0.0
+            if i == 0:
                 hold_started.set()
                 assert release_hold.wait(1)
 
         motor.set_velocity.side_effect = configure
+        motor.set_angle.side_effect = hold
 
-    # Exercise the production setter, so finally restoration is staged while
-    # stopped rather than accidentally overwriting the drive's persistent zero.
+    # Exercise production restoration while targeting is still locked.
     rig.arm.set_velocities = Mock(wraps=A7lite.set_velocities.__get__(rig.arm, A7lite))
 
     def run(operation):
@@ -319,7 +324,7 @@ def test_cleanup_cannot_override_lite_emergency_zero_speed_hold(rig, monkeypatch
         assert first_target.wait(1)
         stopping.start()
         assert hold_started.wait(1)
-        # Only the initial MAX setup is admitted while the stop holds speed zero.
+        # Restoration cannot run while the stop holds the motion lock.
         assert rig.arm.set_velocities.call_count == 1
         assert rig.arm.set_accelerations.call_count == 1
         assert rig.arm._set_angles.call_count == 1
@@ -331,8 +336,9 @@ def test_cleanup_cannot_override_lite_emergency_zero_speed_hold(rig, monkeypatch
     assert not errors and not moving.is_alive() and not stopping.is_alive()
     rig.arm.set_velocities.assert_called_with([0.5] * 7)
     rig.arm.set_accelerations.assert_called_with([1.0] * 7)
-    assert [m.control_velocity.velocity for m in rig.arm._motors] == [0.0] * 7
-    assert list(rig.arm._stopped_profiles["pp"].values()) == [0.5] * 7
+    assert [m.control_velocity.velocity for m in rig.arm._motors] == [0.5] * 7
+    assert rig.arm._motion_timer._halted
+    assert all(m.set_angle.call_count == 1 for m in rig.arm._motors)
     assert not rig.arm.is_moving()
 
 

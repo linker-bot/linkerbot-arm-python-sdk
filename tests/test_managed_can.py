@@ -42,9 +42,9 @@ def connection(monkeypatch):
 
     monkeypatch.setattr(managed, "CANTransport", transport)
 
-    def create(model="a7", side="left", on_error=None):
+    def create(model="a7", side="left", on_error=None, backend_type="virtual"):
         adapter = managed.ManagedCANDispatcher(
-            "virtual", "virtual", model, side, on_error
+            "virtual", backend_type, model, side, on_error
         )
         adapters.append(adapter)
         return adapter, backends[-1]
@@ -56,7 +56,41 @@ def connection(monkeypatch):
         assert not adapter._tx.get_health().running
 
 
-@pytest.mark.parametrize("model", ["a7", "a7_lite", "p7"])
+@pytest.mark.parametrize(
+    "model,backend_type,period",
+    [
+        ("h75", "socketcan", 0.0002),
+        ("h75", "virtual", 0.0003),
+        ("h75", "pcan", 0.0003),
+        ("a7", "socketcan", 0.0001),
+    ],
+)
+def test_model_pacing_preserves_drive_and_backend_budget(
+    connection, monkeypatch, model, backend_type, period
+):
+    adapter, backend = connection(model, backend_type=backend_type)
+    elapsed = [0.0]
+    monkeypatch.setattr(
+        managed, "time", SimpleNamespace(perf_counter=lambda: elapsed[0])
+    )
+    monkeypatch.setattr(
+        managed,
+        "wait_for_send_deadline",
+        lambda deadline, stopped: elapsed.__setitem__(0, deadline),
+    )
+    # Exercise the configured dispatcher with the complete H75 query sweep.
+    messages = [
+        can.Message(arbitration_id=mid, data=[cmd], is_extended_id=False)
+        for mid in range(61, 68)
+        for cmd in (6, 5, 4)
+    ]
+    for message in messages:
+        adapter._dispatch(message)
+    assert backend.sent == messages
+    assert elapsed[0] == pytest.approx(len(messages) * period)
+
+
+@pytest.mark.parametrize("model", ["a7", "a7_lite", "p7", "h75"])
 @pytest.mark.parametrize("side,mid", [("left", 61), ("right", 51)])
 def test_routes_preserve_original_frame_identity(connection, model, side, mid):
     adapter, backend = connection(model, side)
@@ -92,6 +126,19 @@ def test_same_number_with_wrong_frame_format_and_other_motor_do_not_route(connec
     backend.emit(can.Message(arbitration_id=51, is_extended_id=False))
     assert adapter.get_health()[0].route_misses == 2
     assert received == []
+
+
+@pytest.mark.parametrize("model", ["a7", "a7_lite", "p7", "h75"])
+def test_receive_does_not_wait_for_transmit_admission_lock(connection, model):
+    adapter, backend = connection(model)
+    delivered = threading.Event()
+    adapter.subscribe(lambda message: delivered.set())
+    extended = model == "a7_lite"
+    identifier = (0x020000FD | (61 << 8)) if extended else 61
+    message = can.Message(arbitration_id=identifier, is_extended_id=extended)
+    with adapter._lock:
+        backend.emit(message)
+        assert delivered.wait(0.3), "RX waited for unrelated TX admission work"
 
 
 def test_async_fifo_is_bounded_and_close_does_not_replay_pending_targets(
@@ -431,3 +478,45 @@ def test_mapping_keeps_timeout_category():
     from linkerbot_transport.errors import TimeoutError as TransportTimeout
 
     assert isinstance(managed._mapped_error(TransportTimeout("timeout")), TimeoutError)
+
+
+@pytest.mark.parametrize("model", ["a7", "a7_lite", "p7", "h75"])
+def test_only_addressed_motor_receives_frame_and_observers_keep_order(
+    connection, model
+):
+    from linkerbot_arm.arm.a7_lite.motor import A7liteMotor
+    from linkerbot_arm.arm.h75.motor import H75Motor
+    from linkerbot_arm.arm.p7.motor_v2 import MotorV2
+
+    adapter, backend = connection(model)
+    seen = []
+    kind = {
+        "a7": A7Motor,
+        "a7_lite": A7liteMotor,
+        "h75": H75Motor,
+        "p7": MotorV2,
+    }[model]
+
+    class RecordingMotor(kind):
+        def _on_message(self, message):
+            seen.append((self._id, message))
+
+    adapter.subscribe(lambda message: seen.append(("before", message)))
+    RecordingMotor(66, adapter)
+    target = RecordingMotor(67, adapter)
+    adapter.subscribe(lambda message: seen.append(("after", message)))
+    message = can.Message(
+        arbitration_id={
+            "a7_lite": 0x02FF43FD,
+            "p7": 0x600 + 67,  # V2 parameter responses have another route.
+        }.get(model, 67),
+        is_extended_id=model == "a7_lite",
+    )
+    expected = [("before", message), (67, message), ("after", message)]
+    backend.emit(message)
+    wait_until(lambda: len(seen) >= 3)
+    assert seen == expected
+    adapter.unsubscribe(target._on_message)
+    backend.emit(message)
+    wait_until(lambda: len(seen) >= 5)
+    assert seen == expected + [("before", message), ("after", message)]

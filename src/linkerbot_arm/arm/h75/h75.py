@@ -17,7 +17,12 @@ from linkerbot_arm._transport import (
     close_arm,
     exit_arm,
 )
-from linkerbot_arm._transport.targets import ArmMotionQueueMixin, submit_targets
+from linkerbot_arm._transport.targets import (
+    ArmMotionQueueMixin,
+    start_feedback_slots,
+    stop_feedback_slots,
+    submit_targets,
+)
 from linkerbot_arm.arm.common import ControlMode, Pose, State
 from linkerbot_arm.arm.common._diagnostics import describe_motor
 from linkerbot_arm.arm.common._discovery import check_motors
@@ -30,7 +35,6 @@ from linkerbot_arm.arm.common._motion import (
 from linkerbot_arm.arm.common._stream import stream_positions, wait_target_delivery
 from linkerbot_arm.arm.h75.consts import (
     BRAKE_JOINT_INDICES,
-    DEFAULT_POLL_INTERVALS,
     MOVE_L_DEFAULT_ACCELERATION,
     MOVE_L_DEFAULT_ANGULAR_ACCELERATION,
     MOVE_L_DEFAULT_MAX_ANGULAR_VELOCITY,
@@ -43,7 +47,10 @@ from linkerbot_arm.arm.h75.consts import (
 )
 from linkerbot_arm.comm import CanInterface, CANMessageDispatcher
 from linkerbot_arm.exceptions import StateError, ValidationError
+from linkerbot_arm.feedback import ArmFeedback
 from linkerbot_arm.motion_timer import CancellableHomeMixin, MotionTimer
+from linkerbot_arm.polling import PollingPlan, _validate_polling_plan
+from linkerbot_arm.snapshot import _ArmSnapshotMixin
 
 from ._joint_trajectory import joint_profiles, prepare_joint
 from ._linear_trajectory import plan_bounded_linear
@@ -51,6 +58,7 @@ from .model import CurrentState, H75MotorConfig
 from .motor import H75Motor, SensorType
 
 logger = logging.getLogger(__name__)
+_HOLD_MAX_FEEDBACK_AGE_S = 0.5
 
 
 def _guard_not_moving(method):
@@ -63,7 +71,7 @@ def _guard_not_moving(method):
     return wrapper
 
 
-class H75(ArmMotionQueueMixin, CancellableHomeMixin):
+class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     """Seven-joint Weiyi arm, adapted from upstream 9041b05.
 
     PP uses the drive's S-curve position mode (0x06); CSP uses ordinary
@@ -131,7 +139,6 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
                     raise StateError(
                         f"{describe_motor(motor._id)} did not report initial data."
                     )
-            self.start_polling()
 
     def _check_motors(self) -> None:
         check_motors(self._motors)
@@ -145,15 +152,45 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
         """CAN interface this arm is bound to."""
         return self._can_dispatcher.can_interface
 
-    def start_polling(self, intervals: dict[SensorType, float] | None = None) -> None:
+    def start_polling(self, plan: PollingPlan) -> None:
+        """Start the requested joint-state, current and temperature polling."""
+        _validate_polling_plan(plan, model="H75", supports_current=True)
+        self._require_connection()
+        combined_interval = 1 / plan.joint_state_hz if plan.joint_state_hz else None
+        poll_intervals = {}
+        if plan.current_hz > plan.joint_state_hz:
+            poll_intervals[SensorType.CURRENT] = 1 / plan.current_hz
+        if plan.temperature_hz:
+            poll_intervals[SensorType.TEMPERATURE] = 1 / plan.temperature_hz
         if self._polling:
             self.stop_polling()
-        poll_intervals = intervals if intervals is not None else DEFAULT_POLL_INTERVALS
-        for motor in self._motors:
-            motor.start_polling(poll_intervals)
+        if combined_interval is None and not poll_intervals:
+            return
+        started = []
+        slots = None
+        try:
+            if combined_interval is not None:
+                slots = start_feedback_slots(
+                    self._can_dispatcher,
+                    combined_interval,
+                    self._motors,
+                    layout="separate",
+                )
+            for motor in self._motors:
+                started.append(motor)
+                motor.start_polling(
+                    poll_intervals, combined_interval_s=combined_interval
+                )
+        except BaseException:
+            if slots is not None:
+                slots.close()
+            for motor in started:
+                motor.stop_polling()
+            raise
         self._polling = True
 
     def stop_polling(self) -> None:
+        stop_feedback_slots(getattr(self, "_can_dispatcher", None))
         for motor in self._motors:
             motor.stop_polling()
         self._polling = False
@@ -210,12 +247,21 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
             self._require_connection()
             if self.is_moving():
                 raise StateError("Cannot enable H75 during motion")
+            # Invalidate a resume that is verifying drive state outside the lock.
+            self._motion_timer.cancel()
             mode = self._control_mode or ControlMode.PP
             try:
                 if any(m.enabled for m in self._motors):
                     self.disable()
                 self.reset_error()
                 self.set_control_mode(mode)
+                if (
+                    getattr(self._motion_timer, "_halted", False)
+                    or self._has_cancelled_motion_target()
+                ):
+                    # Replace the old drive reference before enabling again.
+                    # Explicit enable still leaves any software stop latched.
+                    self._hold_measured_position()
                 for motor in self._motors:
                     motor.enable()
                 for i in BRAKE_JOINT_INDICES:
@@ -234,7 +280,8 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
 
     def disable(self) -> None:
         with self._motion_timer._lock:
-            self._motion_timer.cancel()
+            was_halted = getattr(self._motion_timer, "_halted", False)
+            self._pause_motion_targets()
             errors = []
             failed_brakes = set()
             for i in BRAKE_JOINT_INDICES:
@@ -258,6 +305,8 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
                     logger.error("H75 joint %d disable failed: %s", i + 1, error)
             if errors:
                 raise errors[0]
+            if not was_halted:
+                self._release_motion_targets()
 
     def reset_error(self) -> None:
         self._require_connection()
@@ -265,14 +314,34 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
             motor.reset_error()
 
     def emergency_stop(self) -> None:
+        """Cancel motion and request a hold using fresh measured positions."""
         with self._motion_timer._lock:
-            self._motion_timer.cancel()
+            self._pause_motion_targets()
+            if any(motor._enabled for motor in self._motors):
+                self._hold_measured_position(allow_closing=True)
+
+    def _hold_measured_position(self, *, complete=False, allow_closing=False):
+        self._require_connection(allow_closing=allow_closing)
+        try:
+            angles = [
+                motor._fresh_position(
+                    max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=complete
+                )
+                for motor in self._motors
+            ]
+        except StateError as error:
+            raise StateError(f"{error}; position hold unconfirmed") from error
+        with self._holding_targets():
             self._submit_angles(
-                self.get_angles(),
-                check_limits=False,
-                enforce_age=False,
-                allow_closing=True,
+                angles, check_limits=False, hold=True, allow_closing=allow_closing
             )
+
+    def set_angles(self, angles: list[float]) -> None:
+        """Submit one seven-joint position target in radians in PP or CSP."""
+        with self._motion_timer._lock:
+            self._require_point_mode()
+            self._require_direct_target()
+            self._submit_angles(angles, use_feedback_slot=True)
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
         with self._motion_timer._lock:
@@ -286,10 +355,18 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
             self._submit_angles(angles, check_limits=check_limits)
 
     def _submit_angles(
-        self, angles, *, check_limits=True, enforce_age=True, allow_closing=False
+        self,
+        angles,
+        *,
+        check_limits=True,
+        hold=False,
+        allow_closing=False,
+        use_feedback_slot=False,
     ):
-        """Submit while holding the motion lock; stops bypass only target age."""
+        """Submit under the motion lock; only an explicit hold bypasses the stop."""
         self._require_connection(allow_closing=allow_closing)
+        if not hold:
+            self._motion_timer._require_admission()
         if self._control_mode is None:
             raise StateError(
                 "H75 control mode is unknown; select a mode before sending targets"
@@ -297,7 +374,8 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
         validate_target(self, angles, check_limits=check_limits)
         submit_targets(
             (m._prepare_angle(a) for m, a in zip(self._motors, angles)),
-            enforce_age=enforce_age,
+            enforce_age=not hold,
+            use_feedback_slot=use_feedback_slot,
         )
 
     def _require_parameter_write(self):
@@ -336,6 +414,20 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
     def get_control_decelerations(self) -> list[float]:
         with self._motion_timer._lock:
             return [motor.control_deceleration.acceleration for motor in self._motors]
+
+    _snapshot_third_field = "current"
+
+    def _read_feedback(self) -> ArmFeedback:
+        """Return cache-only joint feedback with measured current in amperes."""
+        joints = tuple(motor._snapshot_feedback() for motor in self._motors)
+        connected = (
+            not self._closed
+            and not self._closing
+            and getattr(self, "_bus_error", None) is None
+        )
+        return ArmFeedback(
+            joints, connected, measured_fields=("angle", "velocity", "current")
+        )
 
     def get_currents(self) -> list[float]:
         return [motor.current.current for motor in self._motors]
@@ -713,6 +805,7 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin):
                 self._closing = True
                 active_worker = not timer._worker_done.is_set()
                 was_closed = self._closed
+            self._disconnect_snapshots()
             primary = None
             try:
                 timer._wait_worker_done(report_error=active_worker)

@@ -11,16 +11,18 @@
 四款机械臂均使用 1 Mbit/s 经典 CAN。先按[CAN 接口](reference/can.md)配置适配器、确认接口与左右臂，再读取首条反馈。例如 A7 左臂：
 
 ```python
-from linkerbot_arm import A7
+from linkerbot_arm import A7, PollingPlan
 
 with A7(side="left", interface_name="can0") as arm:
-    feedback = arm.get_feedback()
-    print(feedback.connected, feedback.oldest_received_at)
-    if feedback.is_fresh(max_age_s=0.5):
-        print([joint.angle for joint in feedback.joints])
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
+    first = arm.get_snapshot()
+    snapshot = arm.wait_for_snapshot(first, timeout=0.1)
+    print(snapshot.connected, snapshot.captured_at)
+    if snapshot.is_fresh(max_age_s=0.5):
+        print(snapshot.angles)
 ```
 
-此例不主动使能或回零；SDK 连接仍会启动查询及型号所需的初始化，P7 还会按需配置 PTM 模式并发送心跳。连接检查不能代替使能前的姿态检查。
+此例不主动使能或回零；SDK 连接会做一次性设备初始化，显式计划才开启后台查询。P7 应在使能前配置计划，以供腕轴保活。连接检查不能代替使能前的姿态检查。
 
 ## 3. 选择设备功能
 

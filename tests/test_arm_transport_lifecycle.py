@@ -3,13 +3,14 @@
 import importlib
 import sys
 import threading
+import time
 import types
 import uuid
 
 import pytest
 from linkerbot_transport.can.can import CANMessageDispatcher as TransportDispatcher
 
-from linkerbot_arm import A7, H75, P7, A7lite
+from linkerbot_arm import A7, H75, P7, A7lite, PollingPlan
 from linkerbot_arm.comm.can import CANMessageDispatcher
 from linkerbot_arm.exceptions import CANError
 
@@ -21,6 +22,7 @@ def constructed_arm(request, monkeypatch):
     module = importlib.import_module(cls.__module__)
     events = []
     dispatchers = []
+    fake_lite_motors = {}
 
     def open_dispatcher(name, backend, **kwargs):
         events.append(("open", name, backend))
@@ -41,6 +43,10 @@ def constructed_arm(request, monkeypatch):
                 self._id = id
                 self._dispatcher = dispatcher
                 self.kind = kind
+                self._type2_sample = (0, None)
+                self._feedback = types.SimpleNamespace(angle_received_at=None)
+                if kind == "A7liteMotor":
+                    fake_lite_motors[id] = self
                 events.append(("motor", id, kind))
 
             def check_alive(self, timeout_s=0.02):
@@ -57,12 +63,19 @@ def constructed_arm(request, monkeypatch):
                 events.append(("has_initial", self._id))
                 return True
 
-            def has_reporting_data(self):
-                events.append(("has_reporting", self._id))
-                return True
+            def _probe_state_query(self):
+                events.append(("probe_fa", self._id))
 
-            def start_polling(self, intervals):
+            def start_polling(self, intervals, *, combined_interval_s=None):
+                if combined_interval_s is not None:
+                    events.append(("combined_interval", self._id, combined_interval_s))
                 events.append(("poll", self._id, intervals))
+
+            def _start_polling(self, intervals, combined_interval_s):
+                self.start_polling(intervals, combined_interval_s=combined_interval_s)
+
+            def _start_planned_polling(self, interval_s):
+                events.append(("wrist_poll", self._id, interval_s))
 
             def stop_polling(self):
                 events.append(("stop_poll", self._id))
@@ -84,6 +97,16 @@ def constructed_arm(request, monkeypatch):
     for name in ("A7Motor", "A7liteMotor", "MotorV2", "H75Motor"):
         if hasattr(module, name):
             monkeypatch.setattr(module, name, motor_type(name))
+
+    if cls is A7lite:
+
+        def confirm_report_off(dispatcher, message):
+            mid = message.arbitration_id & 255
+            motor = fake_lite_motors[mid]
+            motor._type2_sample = (motor._type2_sample[0] + 1, time.monotonic())
+            events.append(("report_off", mid))
+
+        monkeypatch.setattr(module, "send_checked", confirm_report_off)
 
     def construct(side):
         arm = cls(side, "arm-lifecycle-" + uuid.uuid4().hex, "virtual")
@@ -130,21 +153,30 @@ def test_constructor_and_normal_close_order(constructed_arm, side, first_id):
     expected = [("check", id) for id in ids]
     if cls is P7:
         expected += [("ptm", id) for id in ids[5:]]
-    if cls is A7lite:
-        expected += [event for id in ids for event in [("report", id), ("initial", id)]]
-        expected += [("has_reporting", id) for id in ids]
-    else:
-        expected += [("initial", id) for id in ids]
+    expected += [("initial", id) for id in ids]
+    if cls is not A7lite:
         expected += [("has_initial", id) for id in ids]
-        intervals = importlib.import_module(cls.__module__).DEFAULT_POLL_INTERVALS
-        assert intervals == (
-            {0x06: 0.05, 0x05: 0.1, 0x04: 0.2, 0x5F: 2.0}
-            if cls is H75
-            else {0x06: 0.01, 0x05: 0.01, 0x03: 0.05, 0x5F: 1.0}
-        )
-        expected += [("poll", id, intervals) for id in ids]
-        assert arm._polling is True
+    if cls is P7:
+        expected += [("probe_fa", id) for id in ids[5:]]
     assert events[9:] == expected
+    assert not arm._polling
+
+    events.clear()
+    arm.start_polling(PollingPlan(joint_state_hz=400, temperature_hz=1))
+    assert arm._polling
+    if cls is A7lite:
+        assert events == [("report_off", id) for id in ids] * 2
+    else:
+        expected = []
+        for mid in ids:
+            if cls is P7 and mid in ids[5:]:
+                expected.append(("wrist_poll", mid, 1 / 400))
+            else:
+                expected += [
+                    ("combined_interval", mid, 1 / 400),
+                    ("poll", mid, {0x5F: 1.0}),
+                ]
+        assert events == expected
 
     events.clear()
     assert arm.close() is None

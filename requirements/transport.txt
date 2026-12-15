@@ -1,2 +1,2 @@
-# Install the current transport source shared by arm and hand.
-linkerbot-transport[can] @ git+https://github.com/linker-bot/linkerbot-transport.git@main
+# Runtime dependency for source installs.
+linkerbot-transport[can]>=1.0.1,<2.0.0

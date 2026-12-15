@@ -1,3 +1,4 @@
+import copy
 import functools
 import logging
 import math
@@ -5,13 +6,23 @@ import struct
 import threading
 import time
 import warnings
+from contextvars import ContextVar
 from typing import Literal
 
+import can
 import numpy as np
+from linkerbot_transport import SendOutcome
 from scipy.spatial.transform import Rotation as R
 
 from linkerbot_arm._transport import arm_dispatcher, close_arm, exit_arm
-from linkerbot_arm._transport.targets import ArmMotionQueueMixin, submit_targets
+from linkerbot_arm._transport.targets import (
+    ArmMotionQueueMixin,
+    TargetQueueMixin,
+    send_checked,
+    start_feedback_slots,
+    stop_feedback_slots,
+    submit_targets,
+)
 from linkerbot_arm.arm.a7_lite.consts import (
     CSP_LIMIT_SPD_MAX,
     CSP_LIMIT_SPD_MIN,
@@ -43,22 +54,37 @@ from linkerbot_arm.arm.a7_lite.consts import (
 from linkerbot_arm.arm.common import ControlMode, Pose, State
 from linkerbot_arm.arm.common._diagnostics import describe_motor
 from linkerbot_arm.arm.common._discovery import check_motors
+from linkerbot_arm.arm.common._joint_trajectory import plan_synchronized_joints
 from linkerbot_arm.arm.common._lifecycle import disable_motors
+from linkerbot_arm.arm.common._linear_trajectory import plan_bounded_linear
 from linkerbot_arm.arm.common._motion import (
     joint_duration,
     point_duration,
     trapezoidal_duration,
     validate_target,
 )
-from linkerbot_arm.arm.common._stream import plan_linear, stream_targets
+from linkerbot_arm.arm.common._stream import (
+    plan_linear,
+    stream_positions,
+    stream_targets,
+    wait_target_delivery,
+)
 from linkerbot_arm.comm import CanInterface, CANMessageDispatcher
 from linkerbot_arm.exceptions import StateError, ValidationError
 from linkerbot_arm.feedback import ArmFeedback, read_feedback
 from linkerbot_arm.motion_timer import CancellableHomeMixin, MotionTimer
+from linkerbot_arm.periodic import PeriodicTask, scheduler_for
+from linkerbot_arm.polling import PollingPlan, _validate_polling_plan
+from linkerbot_arm.snapshot import _ArmSnapshotMixin
 
 from .motor import A7liteMotor
 
 logger = logging.getLogger(__name__)
+_CSP_START_TOLERANCE_RAD = 0.01
+
+
+class _PollingUnsupported(StateError):
+    """No fresh Type2 response to repeated report-OFF requests."""
 
 
 def _validate_register_angle(index: int, angle: float) -> None:
@@ -83,6 +109,9 @@ def _guard_not_moving(method):
     return wrapper
 
 
+_point_target_arm = ContextVar("lite_point_target_arm", default=None)
+
+
 def _guard_target_admission(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -98,14 +127,18 @@ def _guard_parameters(method):
     def wrapper(self, *args, **kwargs):
         with self._motion_timer._lock:
             self._require_connection()
-            if self.is_moving() and not self._motion_timer._is_worker_thread():
+            if (
+                self.is_moving()
+                and _point_target_arm.get() is not self
+                and not self._motion_timer._is_worker_thread()
+            ):
                 raise StateError("Cannot change profiles during an SDK motion")
             return method(self, *args, **kwargs)
 
     return wrapper
 
 
-class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
+class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     def __init__(
         self,
         side: Literal["left", "right"],
@@ -135,16 +168,151 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
             # Per-joint run_mode; None means "not set yet" (enable defaults to all PP).
             self._control_modes: list[ControlMode] | None = None
             self._motion_timer = MotionTimer()
-            self._stopped = False
-            self._stopped_profiles = {"pp": {}, "csp": {}}
-            self._recovering_home = False
-            self._recovery_owner = None
             self._closed: bool = False
+            self._polling = False
             self._check_motors()
             for motor in self._motors:
-                motor.start_reporting()
                 motor.read_initial_state()
-            self._wait_reporting_data()
+
+    def start_polling(self, plan: PollingPlan) -> None:
+        """Set the complete-state target rate, disabling unsolicited reports.
+
+        RS00 firmware must reply to repeated report-OFF (Type24) with measured
+        Type2 state. Fresh control feedback can replace a query on that axis;
+        without it, poll at the configured rate. No Flash writes. Queued
+        batches do not accumulate and missed ticks are not sent in a burst.
+        """
+        _validate_polling_plan(plan, model="A7 Lite", max_hz=400)
+        # Type2 always contains both joint state and temperature.
+        frequency_hz = max(plan.joint_state_hz, plan.temperature_hz)
+        with self._motion_timer._lock:
+            self._require_connection()
+            self.stop_polling()
+            if not frequency_hz:
+                return
+            dispatcher = self._can_dispatcher
+            interval_s = 1.0 / frequency_hz
+            queries = tuple(
+                can.Message(
+                    arbitration_id=(24 << 24) | (0xFD << 8) | motor._id,
+                    is_extended_id=True,
+                    data=bytes.fromhex("0102030405060000"),
+                )
+                for motor in self._motors
+            )
+
+            next_health_check = 0.0
+            missing = set()
+            slots = None
+
+            def query(_notify, indices=range(len(queries))):
+                nonlocal next_health_check, missing
+                now = time.monotonic()
+                if now >= next_health_check:
+                    stale = {
+                        motor._id
+                        for motor in self._motors
+                        if now - (motor._type2_sample[1] or 0.0) > 0.5
+                    }
+                    for mid in sorted(stale - missing):
+                        logger.error("Lite motor %d lost Type2 feedback", mid)
+                    missing = stale
+                    next_health_check = now + 0.1
+
+                frames = []
+                queried = []
+                for i in indices:
+                    motor, message = self._motors[i], queries[i]
+                    seq, received = motor._type2_sample
+                    new_samples = seq - last_seen[i]
+                    last_seen[i] = seq
+                    owed = pending_replies[i]
+                    pending_replies[i] = max(0, owed - new_samples)
+                    if slots is not None and slots.covers_query(motor):
+                        continue
+                    # Query and control replies carry identical Type2 IDs. Reserve
+                    # the replies which pending queries could account for before
+                    # using one extra sample to credit a real control send.
+                    if (
+                        new_samples > owed
+                        and received is not None
+                        and 0 <= now - received < interval_s
+                        and (slots is None or not slots.scheduled(motor))
+                        and (target := getattr(motor, "_target_receipt", None))
+                        is not None
+                        and target is not credited_targets[i]
+                        and target.outcome is SendOutcome.DISPATCHED
+                        and (claimed := target.claimed_at_s) is not None
+                        and claimed <= received
+                    ):
+                        credited_targets[i] = target
+                        continue
+                    frames.append(message)
+                    queried.append(i)
+                if not frames:
+                    return None
+                receipt = dispatcher._submit_target_frames(frames)
+                for i in queried:
+                    # Allow one late query reply without building up permanent
+                    # debt if an axis stops replying or the transport drops frames.
+                    pending_replies[i] = min(2, pending_replies[i] + 1)
+                return receipt
+
+            # Configure report-OFF first, then verify a second request
+            # after the old report pipeline has had time to drain.
+            # Type2 has no transaction ID, so don't accept the first
+            # transition frame as evidence for repeated requests.
+            for message in queries:
+                send_checked(dispatcher, message)
+            time.sleep(0.015)
+            before = [motor._type2_sample[0] for motor in self._motors]
+            time.sleep(0.025)
+            for motor, previous in zip(self._motors, before):
+                if motor._type2_sample[0] != previous:
+                    raise _PollingUnsupported(
+                        f"Motor {motor._id} continued unsolicited reporting"
+                    )
+            for motor, message in zip(self._motors, queries):
+                previous = motor._type2_sample[0]
+                send_checked(dispatcher, message)
+                deadline = time.monotonic() + 0.1
+                while motor._type2_sample[0] == previous:
+                    if time.monotonic() >= deadline:
+                        raise _PollingUnsupported(
+                            f"Motor {motor._id} did not acknowledge repeated report-OFF"
+                        )
+                    time.sleep(0.001)
+            last_seen = [motor._type2_sample[0] for motor in self._motors]
+            pending_replies = [0] * len(queries)
+            credited_targets = [None] * len(queries)
+            if plan.joint_state_hz:
+                slots = start_feedback_slots(dispatcher, interval_s, self._motors)
+            try:
+                if slots is None:
+                    tasks = [PeriodicTask(interval_s, query)]
+                else:
+                    tasks = []
+                    for i in range(len(queries)):
+                        task = PeriodicTask(
+                            interval_s, lambda notify, i=i: query(notify, (i,))
+                        )
+                        task.next_due = slots.phase(i)
+                        tasks.append(task)
+                scheduler_for(dispatcher).replace(self, tasks)
+            except BaseException:
+                if slots is not None:
+                    slots.close()
+                raise
+            self._polling = True
+
+    def stop_polling(self) -> None:
+        """Stop explicit polling; leave unsolicited reports disabled."""
+        with self._motion_timer._lock:
+            if not getattr(self, "_polling", False):
+                return
+            stop_feedback_slots(self._can_dispatcher)
+            scheduler_for(self._can_dispatcher).remove(self)
+            self._polling = False
 
     @property
     def control_modes(self) -> list[ControlMode] | None:
@@ -204,6 +372,8 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
 
     def wait_motion_done(self) -> None:
         self._motion_timer.wait_done()
+        if self._all_modes_are(ControlMode.CSP):
+            self._motion_timer._wait_worker_done(report_error=True)
 
     def set_control_mode(self, mode: ControlMode) -> None:
         """Set all joints to the same ``run_mode`` (RS00 ``0x7005``).
@@ -214,6 +384,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
         """
         self.set_control_modes([mode] * len(self._motors))
 
+    @_guard_parameters
     def set_control_modes(self, modes: list[ControlMode]) -> None:
         """Set per-joint ``run_mode`` (RS00 ``0x7005``).
 
@@ -238,50 +409,27 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
 
     def enable(self) -> None:
         with self._motion_timer._lock:
-            self._refresh_home_recovery()
-            if self.is_moving() or getattr(self, "_recovering_home", False):
+            self._require_connection()
+            if self.is_moving():
                 raise StateError("Cannot enable while a motion is still active")
-            self._enable(keep_stopped=False)
-
-    def _enable(self, *, keep_stopped):
-        recovering = getattr(self, "_stopped", False)
-        self._require_connection()
-        try:
-            self.reset_error()
-            self.set_control_modes(self._modes_or_pp())
-            if recovering:
-                # Replace old drive targets before restoring positive speed limits.
-                self._hold_all_joints()
-                profiles = getattr(self, "_stopped_profiles", {"pp": {}, "csp": {}})
-                for kind, maximum in (("pp", MAX_VELOCITY), ("csp", CSP_LIMIT_SPD_MAX)):
-                    if any(
-                        not 0 <= value <= maximum for value in profiles[kind].values()
-                    ):
-                        raise StateError("Stopped velocity profile is invalid")
-                for i, value in profiles["pp"].items():
-                    self._motors[i].set_velocity(value)
-                for i, value in profiles["csp"].items():
-                    self._motors[i].set_limit_spd(value)
-            for motor in self._motors:
-                motor.enable()
-            time.sleep(0.1)
-        except BaseException:
-            if recovering:
-                try:
-                    self.emergency_stop()
-                except BaseException:
-                    logger.exception("Stop recovery cleanup also failed")
-            raise
-        if recovering:
-            self._stopped = keep_stopped
-            if not keep_stopped:
-                self._stopped_profiles = {"pp": {}, "csp": {}}
-                self._recovering_home = False
+            with self._holding_targets():
+                self.reset_error()
+                self.set_control_modes(self._modes_or_pp())
+                # When reenabling after disable, seed the drives from measured
+                # position so an unfinished pre-stop command cannot take over.
+                if self._motion_timer._halted or self._has_cancelled_motion_target():
+                    self._hold_all_joints()
+                for motor in self._motors:
+                    motor.enable()
+                time.sleep(0.1)
 
     def disable(self) -> None:
         with self._motion_timer._lock:
-            self._motion_timer.cancel()
+            was_halted = getattr(self._motion_timer, "_halted", False)
+            self._pause_motion_targets()
             disable_motors(self._motors)
+            if not was_halted:
+                self._release_motion_targets()
 
     # def get_error(self) -> A7liteError: ...
 
@@ -290,55 +438,30 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
             motor.reset_error()
 
     def emergency_stop(self) -> None:
-        """Latch a software stop until explicit enable or completed home.
-
-        PP/CSP keep their speed cap at zero and replace the pending position
-        target with cached feedback. MIT sends zero feed-forward with at least
-        the existing hold gains. This requests a hold over CAN; it is not a
-        hardware emergency-stop circuit or feedback-confirmed physical stop.
-        """
+        """Cancel motion and request a hold without changing drive parameters."""
         with self._motion_timer._lock:
-            self._stopped = True
-            self._recovering_home = False
-            self._recovery_owner = None
-            profiles = getattr(self, "_stopped_profiles", None)
-            if profiles is None:
-                profiles = self._stopped_profiles = {"pp": {}, "csp": {}}
-            self._motion_timer.cancel()
-            modes = self._modes_or_pp()
+            self._pause_motion_targets()
             errors = []
-            for i, (motor, mode) in enumerate(zip(self._motors, modes)):
-                try:
-                    if mode == ControlMode.CSP:
-                        profiles["csp"].setdefault(i, motor.limit_spd)
-                        motor.set_limit_spd(0.0)
-                    elif mode != ControlMode.MIT:
-                        profiles["pp"].setdefault(i, motor.control_velocity.velocity)
-                        motor.set_velocity(0.0)
-                    self._hold_joint(motor, mode)
-                except BaseException as error:
-                    errors.append(error)
-                    logger.error(
-                        "Software stop failed for %s: %s",
-                        describe_motor(motor._id),
-                        error,
-                    )
-                    # A zero-cap or hold failure must not leave this joint on
-                    # its old positive-speed target. Request Rest as a fallback,
-                    # then continue trying the other joints. Neither request is
-                    # proof that the motor physically stopped.
+            with self._holding_targets():
+                for motor, mode in zip(self._motors, self._modes_or_pp()):
+                    if not getattr(motor, "_enabled", False):
+                        continue
                     try:
-                        motor.disable()
-                    except BaseException:
-                        logger.exception(
-                            "Stop disable fallback failed for %s",
+                        self._hold_joint(motor, mode)
+                    except Exception as error:
+                        errors.append(error)
+                        logger.error(
+                            "Software stop failed for %s: %s",
                             describe_motor(motor._id),
+                            error,
                         )
-            if errors:
-                raise errors[0]
+                if errors:
+                    raise errors[0]
 
     @staticmethod
     def _hold_position(motor):
+        if isinstance(motor._dispatcher, TargetQueueMixin):
+            return ArmMotionQueueMixin._fresh_hold_angle(motor)
         try:
             position = motor.angle.angle
         except AttributeError as error:
@@ -368,26 +491,11 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
         kd = max(motor.mit_kd or 0.0, MIT_HOLD_KD)
         motor.set_mit(position, 0.0, kp, kd, 0.0)
 
-    def _refresh_home_recovery(self):
-        timer = self._motion_timer
-        if (
-            getattr(self, "_recovering_home", False)
-            and getattr(self, "_home_admitted", False)
-            and not timer.is_moving()
-        ):
-            self._recovering_home = False
-            if not timer._wait_cancelled(0):
-                self._stopped = False
-                self._stopped_profiles = {"pp": {}, "csp": {}}
-
     def _require_target_admission(self):
-        self._refresh_home_recovery()
         self._require_connection()
-        if getattr(self, "_stopped", False) and not (
-            self._motion_timer._is_worker_thread()
-            and getattr(self, "_recovery_owner", None) == threading.get_ident()
-        ):
-            raise StateError("A7lite is stopped; enable or home before new targets")
+        self._motion_timer._require_admission()
+        if self.is_moving() and not self._motion_timer._is_worker_thread():
+            raise StateError("Cannot submit external targets during an SDK motion")
 
     def _require_connection(self):
         if getattr(self, "_closed", False) or (
@@ -397,24 +505,30 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
             raise StateError("A7lite connection is closed or closing")
 
     def _require_motion_admission(self):
-        self._refresh_home_recovery()
         self._require_connection()
-        if getattr(self, "_stopped", False) and (
-            getattr(self, "_recovery_owner", None) != threading.get_ident()
-        ):
-            raise StateError("A7lite is stopped; enable or home before new motion")
+        self._motion_timer._require_admission()
 
     def _admit_point_target(self, target, *, check_limits=True):
-        recovering = getattr(self, "_recovery_owner", None) == threading.get_ident()
-        self._set_angles(target, check_limits=check_limits)
-        if recovering:
-            self._home_admitted = True
+        previous = _point_target_arm.set(self)
+        try:
+            self._set_angles(target, check_limits=check_limits)
+        finally:
+            _point_target_arm.reset(previous)
+
+    def set_angles(self, angles: list[float]) -> None:
+        """Submit one seven-joint position target in radians in PP or CSP."""
+        with self._motion_timer._lock:
+            self._require_direct_target()
+            if ControlMode.MIT in self._modes_or_pp():
+                raise StateError("Use stream_joint_targets() for MIT joints")
+            self._set_angles(angles)
 
     @_guard_target_admission
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
         validate_target(self, angles, check_limits=check_limits)
         submit_targets(
-            motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)
+            (motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)),
+            use_feedback_slot=_point_target_arm.get() is not self,
         )
 
     def _validate_mit_joint(
@@ -588,14 +702,18 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
                 _validate_register_angle(i, p)
 
         submit_targets(
-            motor._prepare_mit(p, v, kp, kd, t)
-            if mode == ControlMode.MIT
-            else motor._prepare_angle(p)
-            for motor, mode, p, v, kp, kd, t in zip(
-                self._motors, modes, positions, velocities, kps, kds, torques
-            )
+            (
+                motor._prepare_mit(p, v, kp, kd, t)
+                if mode == ControlMode.MIT
+                else motor._prepare_angle(p)
+                for motor, mode, p, v, kp, kd, t in zip(
+                    self._motors, modes, positions, velocities, kps, kds, torques
+                )
+            ),
+            use_feedback_slot=True,
         )
 
+    @_guard_target_admission
     def set_csp_angles(
         self,
         angles: list[float],
@@ -635,13 +753,8 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
                     f"Joint {i} CSP limit_spd {spd} out of range "
                     f"[{CSP_LIMIT_SPD_MIN}, {CSP_LIMIT_SPD_MAX}]"
                 )
-        for i, (motor, spd) in enumerate(zip(self._motors, limit_spds)):
-            if getattr(self, "_stopped", False) and not getattr(
-                self, "_recovering_home", False
-            ):
-                self._stopped_profiles["csp"][i] = spd
-            else:
-                motor.set_limit_spd(spd)
+        for motor, spd in zip(self._motors, limit_spds):
+            motor.set_limit_spd(spd)
 
     def get_limit_spds(self) -> list[float]:
         """Return cached CSP velocity limits (rad/s) for all joints."""
@@ -656,17 +769,8 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
                 raise ValidationError(
                     f"Joint {i} velocity {v} out of range [{MIN_VELOCITY}, {MAX_VELOCITY}]"
                 )
-        for i, (motor, velocity, mode) in enumerate(
-            zip(self._motors, velocities, self._modes_or_pp())
-        ):
-            if (
-                getattr(self, "_stopped", False)
-                and not getattr(self, "_recovering_home", False)
-                and mode == ControlMode.PP
-            ):
-                self._stopped_profiles["pp"][i] = velocity
-            else:
-                motor.set_velocity(velocity)
+        for motor, velocity in zip(self._motors, velocities):
+            motor.set_velocity(velocity)
 
     @_guard_parameters
     def set_accelerations(self, accelerations: list[float]) -> None:
@@ -680,7 +784,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
         for motor, acceleration in zip(self._motors, accelerations):
             motor.set_acceleration(acceleration)
 
-    def get_feedback(self) -> ArmFeedback:
+    def _read_feedback(self) -> ArmFeedback:
         """Read cached measured joints with monotonic reception times, without I/O."""
         return read_feedback(self)
 
@@ -722,64 +826,109 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
     def get_pose(self) -> Pose:
         return self._kx.forward_kinematics(self.get_angles())
 
-    def home(
-        self,
-        *,
-        blocking: bool = True,
-    ) -> None:
-        """Move all joints to zero position.
+    def home(self, *, blocking: bool = True) -> None:
+        """Move all joints to zero; a stopped arm must be resumed first."""
+        self.move_j([0.0] * len(self._motors), blocking=blocking)
 
-        Args:
-            blocking: If True, block until motion completes.
-        """
-        with self._motion_timer._lock:
-            recovering = getattr(self, "_stopped", False)
-            if recovering:
-                if self.is_moving():
-                    raise StateError("Cannot recover before motion cleanup completes")
-                if (
-                    self._motion_timer._external_cancel is not None
-                    and self._motion_timer._external_cancel.is_set()
+    def _require_csp_motion(self, *, recovering=False):
+        self._require_connection()
+        if not self._all_modes_are(ControlMode.CSP):
+            raise StateError("CSP planning requires all seven joints in CSP mode")
+        if recovering:
+            if not getattr(self, "_recovering_home", False):
+                raise StateError("CSP home recovery was cancelled")
+        else:
+            self._require_motion_admission()
+        for motor in self._motors:
+            if not getattr(motor, "_enabled", False) or getattr(
+                motor, "_fault_code", 0
+            ):
+                raise StateError(f"Motor {motor._id} is disabled or faulted")
+
+    def _csp_start_angles(self, expected=None):
+        feedback = self._read_feedback()
+        if not feedback.is_fresh(0.5):
+            raise StateError("CSP planning requires fresh complete joint feedback")
+        angles = [joint.angle for joint in feedback.joints]
+        validate_target(self, angles)
+        if expected is not None:
+            if any(
+                abs(a - b) > _CSP_START_TOLERANCE_RAD for a, b in zip(angles, expected)
+            ):
+                raise StateError("CSP path start does not match measured joints")
+            for motor in self._motors:
+                if not getattr(motor, "_enabled", False) or getattr(
+                    motor, "_fault_code", 0
                 ):
-                    return
-                self._recovering_home = True
-                self._home_admitted = False
-                self._recovery_owner = threading.get_ident()
-                try:
-                    self._enable(keep_stopped=True)
-                except BaseException:
-                    self._recovering_home = False
-                    self._recovery_owner = None
-                    raise
+                    raise StateError(f"Motor {motor._id} is disabled or faulted")
+        return angles
+
+    def _csp_profiles(self):
         try:
-            self.move_j([0.0] * 7, blocking=blocking)
-        except BaseException:
+            speeds = self.get_limit_spds()
+            ramps = self.get_control_acceleration()
+        except AttributeError as error:
+            raise StateError(
+                "CSP speed or acceleration limit is unavailable"
+            ) from error
+        for values, maximum, name in (
+            (speeds, CSP_LIMIT_SPD_MAX, "set_limit_spds()"),
+            (ramps, MAX_ACCELERATION, "set_accelerations()"),
+        ):
+            if len(values) != len(self._motors) or any(
+                not math.isfinite(value) or not 0 < value <= maximum for value in values
+            ):
+                raise StateError(f"CSP planning requires positive limits from {name}")
+        return speeds, ramps, ramps
+
+    def _require_legacy_motion(self):
+        self._require_motion_admission()
+        if self._any_mode_is(ControlMode.CSP):
+            raise StateError(
+                "Planned motion requires all joints in CSP or the legacy PP path; "
+                "use stream_joint_targets() for mixed modes"
+            )
+
+    def _run_csp_point(self, plan, *, blocking):
+        recovering = (
+            getattr(self, "_recovering_home", False)
+            and getattr(self, "_recovery_owner", None) == threading.get_ident()
+        )
+        timer = self._motion_timer
+
+        def guard():
+            self._require_csp_motion(recovering=recovering)
             if recovering:
-                try:
-                    self.emergency_stop()
-                except BaseException:
-                    logger.exception("Home recovery cleanup also failed")
-            raise
-        finally:
-            with self._motion_timer._lock:
-                self._recovery_owner = None
-                cancelled_recovery = (
-                    recovering
-                    and getattr(self, "_recovering_home", False)
-                    and self._motion_timer._wait_cancelled(0)
+                self._home_admitted = True
+
+        def execute():
+            try:
+                if not wait_target_delivery(self):
+                    return
+                start = self._csp_start_angles()
+                profiles = self._csp_profiles()
+                target = plan(start)
+                validate_target(self, target)
+                points = plan_synchronized_joints(
+                    start, target, profiles, cancelled=lambda: timer._wait_cancelled(0)
                 )
-                if cancelled_recovery:
-                    # Restoring a positive drive cap is part of recovery.
-                    # Cancellation must restore the persistent stop as well as
-                    # end the timer wait; never leave a failed recovery runnable.
-                    self.emergency_stop()
-                else:
-                    self._refresh_home_recovery()
-                if recovering and (
-                    not getattr(self, "_home_admitted", False)
-                    or self._motion_timer._wait_cancelled(0)
-                ):
-                    self._recovering_home = False
+                stream_positions(
+                    self,
+                    points,
+                    check_limits=False,
+                    joint_profile=(start, *profiles),
+                    wait_for_delivery=True,
+                    before_first_target=lambda: self._csp_start_angles(expected=start),
+                )
+            except BaseException:
+                if recovering:
+                    try:
+                        self.emergency_stop()
+                    except BaseException:
+                        logger.exception("CSP home recovery cleanup also failed")
+                raise
+
+        timer._run_stream(execute, blocking=blocking, guard=guard)
 
     @_guard_not_moving
     def move_j(
@@ -788,21 +937,25 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
         *,
         blocking: bool = True,
     ) -> None:
-        """Move to target joint angles using the motor's built-in profile.
+        """Move to target joint angles using PP or a synchronized CSP path.
 
-        Sends the target angles directly to each motor and estimates the
-        total duration via per-joint trapezoidal profiles.
+        PP sends one target per motor and estimates the duration. With all
+        joints in CSP, the SDK plans and streams the position waypoints.
 
         Args:
             target_joints: Target angles (rad) for all 7 joints.
             blocking: If True, block until motion completes.
         """
         validate_target(self, target_joints)
+        if self._all_modes_are(ControlMode.CSP):
+            target = list(target_joints)
+            self._run_csp_point(lambda _: target, blocking=blocking)
+            return
         self._motion_timer._plan_and_start(
             lambda: target_joints,
             lambda target: point_duration(self, target),
             lambda target: self._admit_point_target(target),
-            guard=self._require_motion_admission,
+            guard=self._require_legacy_motion,
         )
         if blocking:
             self.wait_motion_done()
@@ -827,6 +980,17 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
             blocking: If True, block until motion completes.
         """
 
+        if self._all_modes_are(ControlMode.CSP):
+            pose = copy.deepcopy(target_pose)
+            seed = None if current_angles is None else list(current_angles)
+            self._run_csp_point(
+                lambda start: self.inverse_kinematics(
+                    pose, current_angles=start if seed is None else seed
+                ),
+                blocking=blocking,
+            )
+            return
+
         def plan():
             angles = self.get_angles() if current_angles is None else current_angles
             target = self.inverse_kinematics(target_pose, current_angles=angles)
@@ -837,7 +1001,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
             plan,
             lambda target: point_duration(self, target),
             lambda target: self._admit_point_target(target, check_limits=False),
-            guard=self._require_motion_admission,
+            guard=self._require_legacy_motion,
         )
         if blocking:
             self.wait_motion_done()
@@ -859,8 +1023,9 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
         ArmKinetix.plan_move_l completes and validates the entire plan before
         streaming. Submissions are separated by at least 10 ms; scheduling or
         send delays stretch the trajectory instead of triggering catch-up.
-        Motor velocity/acceleration limits are temporarily raised to MAX and
-        restored on exit. Completion tracks host submission, not motor arrival.
+        PP temporarily raises and restores the drive's profile limits.
+        CSP checks the full line against host joint limits and writes no PP
+        registers. Completion is not a measurement of physical arrival.
 
         Args:
             target_pose: Desired end-effector pose (position in m, orientation in rad).
@@ -889,10 +1054,54 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
                 f"angular_acceleration {angular_acceleration} out of range (0, {MOVE_L_MAX_ANGULAR_ACCELERATION}]"
             )
 
+        csp = self._all_modes_are(ControlMode.CSP)
         with self._motion_timer._stream_scope(
-            guard=self._require_motion_admission
+            guard=self._require_csp_motion if csp else self._require_legacy_motion
         ) as active:
             if not active:
+                return
+            if csp:
+                if current_pose is not None and current_angles is None:
+                    raise ValueError(
+                        "current_angles must be provided when current_pose is specified."
+                    )
+                if not wait_target_delivery(self):
+                    return
+                measured = self._csp_start_angles()
+                if current_angles is not None:
+                    validate_target(self, current_angles)
+                    if any(
+                        abs(a - b) > _CSP_START_TOLERANCE_RAD
+                        for a, b in zip(measured, current_angles)
+                    ):
+                        raise StateError(
+                            "CSP MoveL start does not match measured joints"
+                        )
+                current_angles = measured
+                current_pose = self._kx.forward_kinematics(measured)
+                profiles = self._csp_profiles()
+                waypoints, _ = plan_bounded_linear(
+                    self,
+                    current_pose,
+                    current_angles,
+                    target_pose,
+                    profiles=profiles,
+                    max_velocity=max_velocity,
+                    acceleration=acceleration,
+                    max_angular_velocity=max_angular_velocity,
+                    angular_acceleration=angular_acceleration,
+                )
+                if waypoints:
+                    stream_positions(
+                        self,
+                        waypoints,
+                        check_limits=False,
+                        joint_profile=(measured, *profiles),
+                        wait_for_delivery=True,
+                        before_first_target=lambda: self._csp_start_angles(
+                            expected=measured
+                        ),
+                    )
                 return
             if current_angles is not None and current_pose is not None:
                 fk_pose = self._kx.forward_kinematics(current_angles)
@@ -1018,6 +1227,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
         )
         return self._kx.inverse_kinematics(pose, current_angles=current_angles)
 
+    @_guard_parameters
     def calibrate_zero(self) -> None:
         self.reset_error()
         for motor in self._motors:
@@ -1051,6 +1261,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin):
         """Release CAN resources; failures are raised and close may be retried."""
         close_arm(self)
 
+    @_guard_parameters
     def set_joint_limits(self, limits: list[tuple[float, float]]) -> None:
         self._kx.set_joint_limits(limits)
 

@@ -20,14 +20,17 @@ import logging
 import math
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 import can
+from linkerbot_transport import SendOutcome
 
+from linkerbot_arm._transport.can import subscribe_motor
 from linkerbot_arm._transport.reception import feedback_received_at
 from linkerbot_arm._transport.targets import (
     PreparedTarget,
     TargetQueueMixin,
+    active_feedback_slots,
     send_checked,
     submit_targets,
 )
@@ -44,7 +47,7 @@ from linkerbot_arm.arm.common.model import (
 from linkerbot_arm.comm import CANMessageDispatcher
 from linkerbot_arm.exceptions import StateError, TimeoutError
 from linkerbot_arm.feedback import JointFeedback
-from linkerbot_arm.periodic import PeriodicTask, scheduler_for
+from linkerbot_arm.periodic import PeriodicTask, _RetryAfter, scheduler_for
 from linkerbot_arm.relay import DataRelay
 
 logger = logging.getLogger(__name__)
@@ -78,12 +81,14 @@ _DEFAULT_TORQUE_REF = 0.0
 # CAN-COM watchdog (default 1 s) from firing and dropping the drive back to
 # its idle state.
 _HEARTBEAT_INTERVAL_S = 0.2
+_HEARTBEAT_LOCK_RETRY = _RetryAfter(0.01)
 
 # State machine command suffixes. Each is an 8-byte CAN frame on the motor's
 # own ID; the leading seven 0xFF bytes are an opaque prefix defined by the
 # motor firmware, and the last byte selects the transition.
 _ENTER_MOTOR_STATE = bytes([0xFF] * 7 + [0xFC])
 _ENTER_REST_STATE = bytes([0xFF] * 7 + [0xFD])
+_QUERY_MOTOR_STATE = bytes([0xFF] * 7 + [0xFA])
 _SET_ZERO_POSITION = bytes([0xFF] * 7 + [0xFE])
 
 # Flash parameter R/W protocol uses a separate CAN ID space:
@@ -101,6 +106,22 @@ _FLASH_MODE_PTM = 2  # 0x02: Torque-Position Mixed (P-T-M)
 # Feedback frame status byte values. Only 0x00..0x05 are valid.
 _STATUS_REST = 0x00
 _STATUS_VALID = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05}
+
+
+@contextmanager
+def _try_target_lock(dispatcher):
+    # The joint shares its periodic worker with the V1 drives. Never wait
+    # behind checked motion writes or stop/resume while holding that worker.
+    if not isinstance(dispatcher, TargetQueueMixin):
+        yield True
+        return
+    lock = dispatcher._target_lock
+    acquired = lock.acquire(blocking=False)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            lock.release()
 
 
 def _quantize(value: float, vmin: float, vmax: float, bits: int) -> int:
@@ -151,6 +172,7 @@ class MotorV2:
 
     def __init__(self, id: int, dispatcher: CANMessageDispatcher) -> None:
         self._feedback = JointFeedback()
+        self._snapshot_received = None
         self._id = id
         self._dispatcher = dispatcher
         # Keep lifecycle completion/cache order aligned with physical FIFO,
@@ -184,7 +206,9 @@ class MotorV2:
         self._heartbeat_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
 
-        self._dispatcher.subscribe(self._on_message)
+        subscribe_motor(
+            dispatcher, self._on_message, id, extra_id=_FLASH_REQUEST_ID_BASE + id
+        )
 
     # ------------------------------------------------------------------ #
     # Properties (mirror A7Motor's surface)
@@ -305,6 +329,9 @@ class MotorV2:
         )
 
     def _on_message(self, msg: can.Message) -> None:
+        identifier = msg.arbitration_id
+        if identifier != self._id and identifier != _FLASH_REQUEST_ID_BASE + self._id:
+            return
         if (
             msg.is_extended_id
             or msg.is_remote_frame
@@ -314,9 +341,9 @@ class MotorV2:
             or len(msg.data) != 8
         ):
             return
-        if msg.arbitration_id == self._id:
+        if identifier == self._id:
             self._on_feedback_frame(bytes(msg.data))
-        elif msg.arbitration_id == _FLASH_REQUEST_ID_BASE + self._id:
+        else:
             self._on_flash_response(bytes(msg.data))
 
     def _on_feedback_frame(self, data: bytes) -> None:
@@ -362,6 +389,9 @@ class MotorV2:
             velocity_received_at=received,
             torque_received_at=received,
         )
+
+        if (notify := self._snapshot_received) is not None:
+            notify(self)
 
     def _on_flash_response(self, data: bytes) -> None:
         # Response layout: <motor_id> <index> <D0> <D1> <D2> <D3> 0x00 0xFF
@@ -621,15 +651,91 @@ class MotorV2:
         )
 
     # ------------------------------------------------------------------ #
-    # Polling = heartbeat
+    # State polling and idle watchdog heartbeat
     # ------------------------------------------------------------------ #
 
+    def _probe_state_query(self) -> None:
+        previous = self._feedback
+        self._send_control(_QUERY_MOTOR_STATE)
+        deadline = time.monotonic() + 0.1
+        while self._feedback is previous:
+            if time.monotonic() >= deadline:
+                raise StateError(f"Motor {self._id}: no complete FA feedback")
+            time.sleep(0.001)
+
     def start_polling(self, intervals: dict[SensorType, float] | None = None) -> None:
-        """Schedule the existing idle heartbeat on the arm's shared worker."""
+        """Fill missing feedback with state reads and retain the idle watchdog hold."""
         self._stop_event.clear()
-        scheduler_for(self._dispatcher).replace(
-            self, [PeriodicTask(_HEARTBEAT_INTERVAL_S, self._heartbeat_once)]
+        feedback_interval = min(
+            (
+                interval
+                for sensor, interval in (intervals or {}).items()
+                if sensor
+                in (SensorType.POSITION, SensorType.VELOCITY, SensorType.TORQUE)
+            ),
+            default=_HEARTBEAT_INTERVAL_S,
         )
+        self._feedback_interval = min(feedback_interval, _HEARTBEAT_INTERVAL_S)
+        self._feedback_loss_logged = False
+        slots = active_feedback_slots(self._dispatcher)
+
+        def tick(notify):
+            if slots is not None and slots.covers_query(self):
+                return None
+            if slots is not None and slots.scheduled(self):
+                return self._poll_complete_state(
+                    self._feedback_interval, reuse_control=False
+                )
+            return self._heartbeat_once(notify)
+
+        task = PeriodicTask(self._feedback_interval, tick)
+        if slots is not None:
+            task.next_due = slots.phase_for(self)
+        scheduler_for(self._dispatcher).replace(self, [task])
+
+    def _start_planned_polling(self, interval_s: float | None) -> None:
+        """Read FA if requested and keep the idle watchdog serviced."""
+        self._stop_event.clear()
+        self._feedback_loss_logged = False
+        if interval_s is None:
+            scheduler_for(self._dispatcher).replace(
+                self,
+                [
+                    PeriodicTask(
+                        _HEARTBEAT_INTERVAL_S,
+                        lambda _: self._poll_complete_state(
+                            _HEARTBEAT_INTERVAL_S, query=False
+                        ),
+                    )
+                ],
+            )
+            return
+        slots = active_feedback_slots(self._dispatcher)
+        if slots is not None and slots.interval_s != interval_s:
+            # A faster temperature plan uses its own FA clock.
+            slots = None
+
+        def tick(_notify):
+            if slots is not None and slots.covers_query(self):
+                return None
+            return self._poll_complete_state(
+                interval_s, reuse_control=slots is None or not slots.scheduled(self)
+            )
+
+        task = PeriodicTask(interval_s, tick)
+        if slots is not None:
+            task.next_due = slots.phase_for(self)
+        tasks = [task]
+        if interval_s > _HEARTBEAT_INTERVAL_S:
+            tasks.append(
+                PeriodicTask(
+                    _HEARTBEAT_INTERVAL_S,
+                    lambda _: self._poll_complete_state(
+                        _HEARTBEAT_INTERVAL_S, query=False
+                    ),
+                )
+            )
+        scheduler_for(self._dispatcher).replace(self, tasks)
 
     def stop_polling(self) -> None:
         self._stop_event.set()
@@ -637,7 +743,22 @@ class MotorV2:
         if scheduler is not None:
             scheduler.remove(self)
 
-    def _heartbeat_once(self, notify) -> None:
+    def _heartbeat_once(self, notify):
+        interval = getattr(self, "_feedback_interval", _HEARTBEAT_INTERVAL_S)
+        hold_unavailable = (
+            isinstance(self._dispatcher, TargetQueueMixin)
+            and self._dispatcher._motion_paused
+            and not self._dispatcher._hold_ready
+        )
+        if (interval < _HEARTBEAT_INTERVAL_S or hold_unavailable) and hasattr(
+            self, "_control_angle"
+        ):
+            return self._poll_complete_state(interval)
+        received = self._feedback.angle_received_at
+        if received is not None and time.monotonic() - received < (
+            1.5 * getattr(self, "_feedback_interval", _HEARTBEAT_INTERVAL_S)
+        ):
+            return
         if hasattr(self, "_control_angle"):
 
             def build_message():
@@ -648,12 +769,102 @@ class MotorV2:
                 )
 
             if isinstance(self._dispatcher, TargetQueueMixin):
-                with self._dispatcher._target_lock:
+                with _try_target_lock(self._dispatcher) as acquired:
+                    if not acquired:
+                        return _HEARTBEAT_LOCK_RETRY
                     if self._pending_enables or not self._heartbeat_ready:
                         return
                     self._dispatcher.send_heartbeat(self, build_message)
             elif not self._pending_enables and self._heartbeat_ready:
                 self._dispatcher.send(build_message())
+
+    def _poll_complete_state(self, interval: float, *, reuse_control=True, query=True):
+        """Read state independently of targets, retaining the idle watchdog hold."""
+        now = time.monotonic()
+        received = self._feedback.angle_received_at
+        stale = received is not None and now - received > 0.5
+        if stale and not getattr(self, "_feedback_loss_logged", False):
+            logger.error("P7 motor %d lost complete state feedback", self._id)
+        self._feedback_loss_logged = stale
+        dispatcher = self._dispatcher
+        with _try_target_lock(dispatcher) as acquired:
+            if not acquired:
+                return _HEARTBEAT_LOCK_RETRY
+            if self._pending_enables or not self._heartbeat_ready:
+                return
+            last_control = None
+            if isinstance(dispatcher, TargetQueueMixin):
+                for name in ("_target_receipt", "_heartbeat_receipt"):
+                    receipt = getattr(self, name, None)
+                    if (
+                        receipt is not None
+                        and receipt.outcome is SendOutcome.DISPATCHED
+                    ):
+                        sent = receipt.result(timeout=0).completed_at_s
+                        last_control = (
+                            sent if last_control is None else max(last_control, sent)
+                        )
+            else:
+                # Custom dispatchers send synchronously before committing the
+                # target cache, so its timestamp remains a valid approximation.
+                last_control = now - max(
+                    0.0, time.time() - self._control_angle.timestamp
+                )
+                last_control = max(
+                    last_control, getattr(self, "_direct_idle_hold_at", last_control)
+                )
+
+            hold_allowed = not isinstance(dispatcher, TargetQueueMixin) or (
+                not dispatcher._motion_paused or dispatcher._hold_ready
+            )
+            if (
+                hold_allowed
+                and self._enabled
+                and (
+                    last_control is None or now - last_control >= _HEARTBEAT_INTERVAL_S
+                )
+            ):
+
+                def hold():
+                    return can.Message(
+                        arbitration_id=self._id,
+                        is_extended_id=False,
+                        data=self._build_ptm_frame(
+                            self._control_angle.angle, v_ref=0.0
+                        ),
+                    )
+
+                if isinstance(dispatcher, TargetQueueMixin):
+                    dispatcher.send_heartbeat(self, hold)
+                else:
+                    dispatcher.send(hold())
+                    self._direct_idle_hold_at = now
+                return
+
+            if not query:
+                return
+
+            received = self._feedback.angle_received_at
+            if (
+                reuse_control
+                and last_control is not None
+                and now - last_control < interval
+                and received is not None
+                and now - received < interval
+            ):
+                return
+            message = can.Message(
+                arbitration_id=self._id, is_extended_id=False, data=_QUERY_MOTOR_STATE
+            )
+            if isinstance(dispatcher, TargetQueueMixin):
+                pending = getattr(self, "_feedback_query_receipt", None)
+                if pending is not None and not pending.done():
+                    return
+                self._feedback_query_receipt = dispatcher._submit_target_frames(
+                    (message,)
+                )
+            else:
+                dispatcher.send(message)
 
     def _heartbeat_loop(self) -> None:
         """Legacy private loop; normal heartbeats use the shared scheduler."""

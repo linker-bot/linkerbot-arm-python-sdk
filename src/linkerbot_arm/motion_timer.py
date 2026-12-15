@@ -37,6 +37,7 @@ class MotionTimer:
         self._worker_ident = None
         self._worker_error = None
         self._closing = False
+        self._halted = False
         self._event.set()  # not moving initially
 
     def _begin_worker(self):
@@ -294,6 +295,8 @@ class MotionTimer:
                 self._external_cancel = None
 
     def _require_admission(self):
+        if getattr(self, "_halted", False):
+            raise StateError("Motion stopped; call resume() before new motion")
         if self._closing and not self._is_worker_thread():
             raise StateError(
                 "Arm connection is closing or closed; new motion is unavailable"

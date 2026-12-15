@@ -123,6 +123,7 @@ def stream_positions(
     settle=True,
     joint_profile=None,
     wait_for_delivery=False,
+    before_first_target=None,
 ):
     """Send owned position targets without reading or writing drive profiles.
 
@@ -130,6 +131,7 @@ def stream_positions(
     match profile-backed streaming. Optional joint limits defer an unchanged
     waypoint using actual admission intervals. Delivery pacing prevents the
     built-in CAN FIFO from accumulating and later bursting a point trajectory.
+    The optional first-target check runs at admission, after any pacing delay.
     """
     timer = arm._motion_timer
     if wait_for_delivery and not wait_target_delivery(arm):
@@ -140,8 +142,10 @@ def stream_positions(
         velocity = [0.0] * len(position)
         admitted_at = time.perf_counter()
 
+    first_target = True
+
     def submit(angles):
-        nonlocal position, velocity, admitted_at
+        nonlocal position, velocity, admitted_at, first_target
         if joint_profile is not None:
             now = time.perf_counter()
             elapsed = max(0.0, now - admitted_at)
@@ -158,7 +162,10 @@ def stream_positions(
                 raise StateError("Point target interval must be finite")
             if elapsed == 0 or interval > elapsed:
                 raise _TargetDelay(max(interval - elapsed, math.ulp(now)))
+        if first_target and before_first_target is not None:
+            before_first_target()
         arm._set_angles(angles, check_limits=check_limits)
+        first_target = False
         if joint_profile is not None:
             # Use the same submission timestamp that passed admission. A custom
             # synchronous sender may spend time returning after acceptance.

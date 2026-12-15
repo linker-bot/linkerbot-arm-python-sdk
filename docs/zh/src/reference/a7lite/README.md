@@ -5,12 +5,13 @@ A7 Lite 机械臂文档。
 ## 快速开始
 
 ```python
-from linkerbot_arm import A7lite
+from linkerbot_arm import A7lite, PollingPlan
 
 with A7lite(
     side="left",
     interface_name="can0",
 ) as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.enable()  # 使能机械臂所有 7 个关节电机
     arm.home()  # 将机械臂移动到零位
     arm.disable()  # 失能机械臂所有 7 个关节电机
@@ -147,7 +148,7 @@ pose = Pose(x=0.3, y=0.1, z=0.5, rx=0.0, ry=0.5, rz=0.0)
 
 | 方法               | 说明                                                                    |
 | ------------------ | ----------------------------------------------------------------------- |
-| `enable()`         | 使能所有 7 个关节电机，会导致短暂失能；成功后解除软件停止锁存。运动或恢复期间拒绝调用。 |
+| `enable()`         | 使能所有 7 个关节电机，会导致短暂失能；保留已有软件停止锁存。运动执行期间拒绝调用。 |
 | `disable()`        | 失能所有 7 个关节电机。                                                 |
 | `emergency_stop()` | 锁存软件停止，各模式发送保持命令；不会定时自动恢复。 |
 | `calibrate_zero()` | 将当前位置设为零位。**需要机械臂处于失能状态。**                        |
@@ -158,7 +159,7 @@ pose = Pose(x=0.3, y=0.1, z=0.5, rx=0.0, ry=0.5, rz=0.0)
 
 1. 调用 `arm.enable()` 使能时会导致机械臂短暂失能。
 2. 设置零位需要机械臂处于**失能**状态。
-3. 停止后须显式 `enable()` 或成功完成 PP 模式的 `home()` 才能恢复目标提交；停止不会自动恢复旧目标。
+3. 停止后显式调用 `resume()` 才能接收新目标。
 4. `close()` 不自动失能；关闭开始后拒绝新运动，不能从运动 worker 内调用。
 
 ## 控制模式
@@ -167,9 +168,9 @@ A7 Lite 支持三种控制模式（RS00 私有协议 `run_mode` / `0x7005`）：
 
 | 模式 | `ControlMode` | `run_mode` | 说明 |
 | ---- | ------------- | ---------- | ---- |
-| Profile Position | `PP` | `1` | 默认。`move_j` / `move_p` / `move_l` / `home` 使用此模式 |
+| Profile Position | `PP` | `1` | 默认。`move_j` / `move_p` / `move_l` / `home` 支持 PP 和全轴 CSP |
 | 运控（MIT 控制律） | `MIT` | `0` | 主机周期下发 `(p, v, kp, kd, t_ff)`，见下方 |
-| Cyclic Sync Position | `CSP` | `5` | 主机周期写 `loc_ref`，用 `limit_spd` 限速，见下方 |
+| Cyclic Sync Position | `CSP` | `5` | 可由 SDK 规划轨迹，也可由调用方周期写 `loc_ref`；用 `limit_spd` 限速 |
 
 > **注意**：此处的 `MIT` 是私有协议下的**运控模式**，不是说明书中需切协议、改用标准帧的「MIT 协议」（通信类型 25）。SDK 不切换私有协议。
 
@@ -184,9 +185,10 @@ from linkerbot_arm import ControlMode
 ### MIT / 运控模式用法
 
 ```python
-from linkerbot_arm import A7lite, ControlMode
+from linkerbot_arm import A7lite, ControlMode, PollingPlan
 
 with A7lite(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.set_control_mode(ControlMode.MIT)
     arm.enable()
 
@@ -209,9 +211,10 @@ with A7lite(side="left", interface_name="can0") as arm:
 ### CSP 模式用法
 
 ```python
-from linkerbot_arm import A7lite, ControlMode
+from linkerbot_arm import A7lite, ControlMode, PollingPlan
 
 with A7lite(side="left", interface_name="can0") as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.set_control_mode(ControlMode.CSP)
     arm.enable()
     arm.set_limit_spds([2.0] * 7)       # 0x7017，范围 [0, 33] rad/s
@@ -225,9 +228,9 @@ with A7lite(side="left", interface_name="can0") as arm:
 - `set_limit_spds`：CSP 速度上限（不是 PP 的 `set_velocities` / `0x7024`）。
 - `set_csp_angles`：写 `loc_ref`（`0x7016`）；要求当前为 `ControlMode.CSP`。
 - CSP 下驱动不做 PP 梯形规划；跟踪质量取决于上位机发点频率与平滑度。
-- `emergency_stop()` 按各关节当前模式分别保持：PP 将 `vel_max`（`0x7024`）置 0，CSP 将 `limit_spd`（`0x7017`）置 0，并以缓存反馈替换位置目标；MIT 发 Type1 当前位置保持（`v=0`，`t_ff=0`），`kp` 至少 20、`kd` 至少 1。混合模式逐关节处理。
+- `emergency_stop()` 按各关节当前模式分别保持：PP/CSP 仅发送当前位置保持目标，不写速度上限；MIT 发 Type1 当前位置保持（`v=0`，`t_ff=0`），`kp` 至少 20、`kd` 至少 1。混合模式逐关节处理。
 - 停止状态持续锁存，`_set_angles()`、`set_mits()`、`set_csp_angles()`、`stream_joint_targets()` 和普通运动均拒绝新目标。停止中设置 PP/CSP 速度只保存恢复配置，有效速度仍为 0。
-- 显式 `enable()` 先替换旧位置目标再恢复速度；`home()` 恢复期间继续拦截其他目标，取消或失败保持停止。回零成功依照 SDK 估算完成，仍需反馈确认实际到位。
+- 显式 `resume()` 仅释放目标入口。回零完成仍需反馈确认实际到位。
 - 单轴零速或保持命令失败时，仍尝试失能该轴并处理其他关节，保留并报告原始错误；失能尝试也不表示设备已确认停止。
 - 这些命令请求电机保持，不是硬件急停回路或物理停止确认；负载下保持效果和 MIT 增益须在对应设备上验收。
 
@@ -259,8 +262,8 @@ arm.stream_joint_targets(
 `_set_angles` 保留既有 PP/ROS2 调用方式，有 MIT 关节时会拒绝寄存器角度控制。
 这些流式方法每次只发送一个控制周期，不创建后台轨迹或运动计时器。
 
-`emergency_stop()` 持续锁存停止：PP/CSP 速度上限保持为零并替换旧位置目标；MIT 使用当前位置、零速度、零前馈力矩以及至少 `kp=20`、`kd=1` 保持。
-显式 `enable()` 或成功完成 PP `home()` 后恢复；取消或失败仍停止。
+`emergency_stop()` 持续锁存停止：PP/CSP 只替换旧位置目标；MIT 使用当前位置、零速度、零前馈力矩以及至少 `kp=20`、`kd=1` 保持。
+调用 `resume()` 可在当前位置重新接收目标；恢复本身不写电机。
 持续发送目标的控制循环应处理停止状态下的 `StateError` 并暂停生产；后续目标不能覆盖停止保持。
 需要失能时使用 `disable()`。
 

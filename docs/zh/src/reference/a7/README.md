@@ -5,12 +5,13 @@ A7 是一款自研 7 自由度机械臂。
 ## 快速开始
 
 ```python
-from linkerbot_arm import A7
+from linkerbot_arm import A7, PollingPlan
 
 with A7(
     side="left",
     interface_name="can0",
 ) as arm:
+    arm.start_polling(PollingPlan(joint_state_hz=300, temperature_hz=1))
     arm.enable()  # 使能机械臂所有 7 个关节电机
     arm.home()  # 将机械臂移动到零位
     arm.disable()  # 失能机械臂所有 7 个关节电机
@@ -161,7 +162,7 @@ pose = Pose(x=0.3, y=0.1, z=0.5, rx=0.0, ry=0.5, rz=0.0)
 
 ## 控制模式
 
-当前仅支持 PP（Profile Position）模式，调用 `enable()` 时会自动设置。
+当前 SDK 对外仅支持 `ControlMode.PP`（Profile Position）；`enable()` 自动设置。SDK 未开放 CSP。
 
 `ControlMode` 枚举可从 `linkerbot_arm` 导入：
 

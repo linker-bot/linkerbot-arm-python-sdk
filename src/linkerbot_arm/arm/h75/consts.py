@@ -22,10 +22,14 @@ MAX_ACCELERATION = H75MotorConfig().max_acceleration
 DEFAULT_RPM_FULL_SCALE = 6000.0
 DEFAULT_CURRENT_FULL_SCALE_A = 33.0
 
+DEFAULT_COMBINED_INTERVAL_S = 1.0 / 300.0
+
 DEFAULT_POLL_INTERVALS: dict[SensorType, float] = {
-    SensorType.POSITION: 0.05,  # 20 Hz — leave bus headroom for set_angles
-    SensorType.VELOCITY: 0.1,  # 10 Hz
-    SensorType.CURRENT: 0.2,  # 5 Hz
+    # Explicit high-resolution IQ24 polling settings.
+    # Leave headroom for up to 100 Hz position targets and configuration writes.
+    SensorType.POSITION: 0.01,  # 100 Hz
+    SensorType.VELOCITY: 0.01,  # 100 Hz
+    SensorType.CURRENT: 0.01,  # 100 Hz
     SensorType.TEMPERATURE: 2.0,  # 0.5 Hz
 }
 

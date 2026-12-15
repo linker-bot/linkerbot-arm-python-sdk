@@ -7,6 +7,7 @@ import pytest
 from linkerbot_transport import TransportState
 from linkerbot_transport.can import CANTransport
 
+from linkerbot_arm import PollingPlan
 from linkerbot_arm._transport import can as managed
 from linkerbot_arm.comm.can import CANMessageDispatcher
 from linkerbot_arm.exceptions import CANError, ValidationError
@@ -107,7 +108,7 @@ def test_open_failure_propagates_without_dispatcher_fallback(
     assert not set(threading.enumerate()) - before
 
 
-@pytest.mark.parametrize("failure", ["kinematics", "initial_state", "polling"])
+@pytest.mark.parametrize("failure", ["kinematics", "initial_state"])
 def test_constructor_failure_releases_created_connection(
     constructed_arm, connections, monkeypatch, failure
 ):
@@ -127,10 +128,7 @@ def test_constructor_failure_releases_created_connection(
             "A7Motor",
             getattr(module, "A7liteMotor", getattr(module, "H75Motor", None)),
         )
-        method = "read_initial_state" if failure == "initial_state" else "start_polling"
-        if cls.__name__ == "A7lite" and failure == "polling":
-            method = "start_reporting"
-        monkeypatch.setattr(motor, method, fail)
+        monkeypatch.setattr(motor, "read_initial_state", fail)
     before = set(threading.enumerate())
     with pytest.raises(ValueError, match="initialization failed"):
         construct("left")
@@ -144,6 +142,7 @@ def test_fault_cancels_motion_stops_polling_and_close_remains_available(
     _, construct, _ = constructed_arm
     arm = construct("left")
     adapter = arm._can_dispatcher
+    arm.start_polling(PollingPlan(joint_state_hz=300))
     arm._motion_timer.start(60)
     connections[0]._dispatcher._handle_bus_error(OSError("bus disconnected"))
     adapter._recv_thread.join(2)
