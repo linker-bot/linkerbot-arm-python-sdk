@@ -56,8 +56,11 @@ with A7(side="left", interface_name="can0") as arm:
 
 使用 A7lite、P7 或 H75 时，将 `A7` 换成对应类；右臂使用 `side="right"`。
 构造时会打开 CAN、检查电机并读取初始状态，`with` 退出时关闭连接。
-P7 还会检查第 6、7 关节的 PTM 控制模式，必要时进入 Rest 并写入、保存 Flash；
-模式已正确时跳过写入。运动前须显式设置速度和加速度，详见 [P7 API](docs/zh/src/reference/p7/README.md)。
+P7 提供七轴关节位置控制。J1–J5 使用 PP，J6–J7 在驱动器内部使用 P-T-M 跟踪位置，力矩前馈默认是 0 N·m。
+`get_torques()` 返回驱动器回报的关节力矩（N·m）。SDK 不提供整臂关节力矩控制或末端力控接口。
+
+构造 P7 时会检查 J6–J7 的 P-T-M 模式，必要时进入 Rest 并写入、保存 Flash；模式已正确时跳过写入。
+运动前须显式设置速度和加速度，详见 [P7 API](docs/zh/src/reference/p7/README.md)。
 
 `set_angles()` 直接提交七轴目标，不做 SDK 轨迹规划；`move_j()` 规划到关节终点；
 `move_p()` 规划到末端终点，不保证走直线；`move_l()` 要求末端走直线。
