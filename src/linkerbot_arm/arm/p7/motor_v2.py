@@ -1,15 +1,13 @@
-"""Driver for the V2 motor variant used at P7 joints 5-6.
+"""Driver for the V2 motor variant used at P7 J6–J7 (indices 5–6).
 
 P7 mixes two motor variants on a single CAN bus:
 
-* Joints 0-4 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte protocol,
-  PROFILE_POSITION mode, host-side polling for sensor data).
-* Joints 5-6 use :class:`MotorV2` defined here. It speaks a packed-frame
-  protocol with quantised parameters, runs in Motorevo P-T-M (力位混合)
-  mode (drive-side position PD + torque feedforward — no internal
-  trajectory generator), and emits one feedback frame for every command
-  frame it receives (so polling is unnecessary, but a heartbeat is
-  required to keep the drive out of fault-on-timeout).
+* J1–J5 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte protocol,
+  Profile Position mode, host-side polling for feedback).
+* J6–J7 use :class:`MotorV2`. It uses a packed P-T-M frame for drive-side
+  PD position tracking with optional torque feedforward. Control replies
+  can supply feedback; an idle heartbeat keeps the communication watchdog
+  from timing out.
 
 :class:`MotorV2` mirrors :class:`A7Motor`'s public surface so that
 :class:`linkerbot_arm.arm.p7.P7` can iterate over the mixed motor list
@@ -301,7 +299,7 @@ class MotorV2:
     def _build_ptm_frame(
         self, theta_ref: float, v_ref: float, t_ref: float | None = None
     ) -> bytes:
-        """Build an 8-byte P-T-M (力位混合) control frame.
+        """Build an 8-byte P-T-M position target with torque feedforward.
 
         Layout (Motorevo §6.3.2): theta_ref 16-bit BE, v_ref 12-bit,
         position Kp 12-bit, position Kd 12-bit, T_ref 12-bit, packed across

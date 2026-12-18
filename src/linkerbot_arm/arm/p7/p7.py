@@ -89,12 +89,14 @@ def _guard_configuration(method):
 class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     """7-DoF arm with two motor variants on a single CAN bus.
 
-    Joints 0-4 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte
-    protocol, drive-side trapezoidal trajectory generation).
+    J1–J5 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte
+    protocol, drive-side Profile Position with trapezoidal trajectories).
 
-    Joints 5-6 use :class:`linkerbot_arm.arm.p7.motor_v2.MotorV2`
-    (packed-frame protocol, Motorevo P-T-M / 力位混合 mode with drive-side
-    position PD + torque feedforward — no internal trajectory generator).
+    J6–J7 use :class:`linkerbot_arm.arm.p7.motor_v2.MotorV2` for P-T-M
+    position tracking (drive-side PD and optional torque feedforward, with
+    no drive-side trajectory generation). The arm API accepts position
+    targets and can read drive-reported joint torque. It does not expose
+    joint torque control or end-effector force control.
     Init idempotently writes Flash Control Mode ``0x02`` on those joints.
 
     To unify behaviour across the mixed motor types, the motion methods
@@ -486,6 +488,7 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         return [motor.control_acceleration.acceleration for motor in self._motors]
 
     def get_torques(self) -> list[float]:
+        """Read cached joint torque reported by the drives, in N·m."""
         return [motor.torque.torque for motor in self._motors]
 
     def get_temperatures(self) -> list[float]:
