@@ -1,14 +1,8 @@
 """Temporary P7 MotorV2 current-loop Flash patch (Id/Iq Kp/Ki).
 
 Field units shipped with current-loop gains that left joints 5–6 oscillating
-after enable. This module reads Flash indices ``0x0C``–``0x0F`` while the
-drive is still in Rest, writes the field-validated targets when needed, saves,
-and readbacks before any P-T-M heartbeat or ``enable()``.
-
-**Removal:** set ``LINKERBOT_P7_V2_CURRENT_LOOP_PATCH=0`` (or pass
-``apply_v2_current_loop_patch=False`` to :class:`P7`), then delete this module
-and its single call site in :meth:`P7._ensure_v2_current_loop_patch`. Normal
-PTM init / default position Kp·Kd / enable stay intact.
+after enable. Verify Flash indices ``0x0C``–``0x0F`` before any P-T-M heartbeat
+or ``enable()``. Only explicit maintenance opt-in permits write/save/readback.
 
 These current-loop Kp/Ki are **not** the P-T-M position-loop Kp/Kd carried in
 control frames.
@@ -57,16 +51,20 @@ _PARAM_NAMES: dict[int, str] = {
 }
 
 
-def is_enabled(explicit: bool | None = None) -> bool:
-    """Return whether the temporary patch should run.
-
-    ``explicit`` wins when not ``None``; otherwise read
-    ``LINKERBOT_P7_V2_CURRENT_LOOP_PATCH`` (default on).
-    """
+def resolve_policy(explicit: bool | None = None) -> bool | None:
+    """None verifies only, True permits writes, False skips the patch."""
     if explicit is not None:
-        return bool(explicit)
-    raw = os.environ.get(ENV_FLAG, "1").strip().lower()
-    return raw not in {"0", "false", "no", "off", ""}
+        if not isinstance(explicit, bool):
+            raise TypeError("apply_v2_current_loop_patch must be a bool or None")
+        return explicit
+    raw = os.environ.get(ENV_FLAG, "").strip().lower()
+    if not raw:
+        return None
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{ENV_FLAG} must be a boolean flag")
 
 
 def _param_label(index: int) -> str:
@@ -91,8 +89,8 @@ def _read_param(motor: MotorV2, index: int, timeout_s: float) -> bytes:
     return bytes(data)
 
 
-def _ensure_motor(motor: MotorV2, *, timeout_s: float) -> None:
-    """Idempotently bring one V2 motor's current-loop Flash to target values."""
+def _ensure_motor(motor: MotorV2, *, timeout_s: float, allow_write: bool) -> None:
+    """Verify one V2 motor's current-loop gains before any optional writes."""
     observed: dict[int, bytes] = {}
     for index in _TARGET_BYTES:
         observed[index] = _read_param(motor, index, timeout_s)
@@ -113,12 +111,19 @@ def _ensure_motor(motor: MotorV2, *, timeout_s: float) -> None:
         for index in _TARGET_BYTES
         if observed[index] != _TARGET_BYTES[index]
     ]
+    details = ", ".join(
+        f"{_param_label(i)}={have:g}->{want:g}" for i, have, want in mismatches
+    )
+    if allow_write is not True:
+        raise StateError(
+            f"{describe_motor(motor._id)} current-loop Flash mismatch: {details}. "
+            "Verify the drive configuration before opting in to maintenance "
+            "with apply_v2_current_loop_patch=True."
+        )
     logger.info(
         "Motor %d current-loop Flash mismatch %s; writing patch targets and saving",
         motor._id,
-        ", ".join(
-            f"{_param_label(i)}={have:g}->{want:g}" for i, have, want in mismatches
-        ),
+        details,
     )
 
     # Motorevo requires Rest during Flash erase/write.
@@ -154,8 +159,9 @@ def apply_v2_current_loop_patch(
     motors: Iterable[object],
     *,
     timeout_s: float = 1.0,
+    allow_write: bool = False,
 ) -> None:
-    """Apply the patch to every :class:`MotorV2` in ``motors``.
+    """Verify or explicitly patch every :class:`MotorV2` in ``motors``.
 
     Non-V2 motors are ignored. Any read/write/readback failure raises and
     aborts the caller's init / enable path.
@@ -166,4 +172,4 @@ def apply_v2_current_loop_patch(
     for motor in motors:
         if not isinstance(motor, MotorV2):
             continue
-        _ensure_motor(motor, timeout_s=timeout_s)
+        _ensure_motor(motor, timeout_s=timeout_s, allow_write=allow_write)

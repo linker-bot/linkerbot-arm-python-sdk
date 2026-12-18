@@ -76,21 +76,24 @@ V2 的 `velocity_kp`、`velocity_ki` 属性均返回 `0.0`，不表示设置已�
 
 PTM 目标角度编码为 16 位，其余参数为 12 位。编码时按协议范围截断和量化，
 不能把编码范围用作机械限位或把缓存值视为电机执行确认。
-底层 `MotorV2` 在 `linkerbot_arm.arm.p7` 中导出；驱动模式初始化方法为
-`ensure_ptm_mode(timeout_s=0.2)`，正常使用 `P7` 时由构造流程调用。
+底层 `MotorV2.ensure_ptm_mode(timeout_s=0.2)` 默认只核对控制模式，不匹配时抛出 `StateError`。
+整臂构造时传 `configure_v2_ptm=True` 或底层显式传 `allow_write=True` 才允许迁移、保存和读回。
 
-### V2 电流环临时补丁（可移除）
+### V2 电流环增益检查
 
-使能前，`P7` 可对关节 5–6（电机 ID 56/57 或 66/67）核对 Flash 电流环参数
-`0x0C`–`0x0F`（Id/Iq 的 Kp/Ki，与上表 PTM 位置 Kp/Kd 无关）。不符则写入目标值并保存。
+`P7` 默认在使能前核对第 6、7 关节（电机 ID 56/57 或 66/67）的 Flash 电流环参数
+`0x0C`–`0x0F`（Id/Iq 的 Kp/Ki，与上表 PTM 位置增益独立）。不匹配时报告关节及差异并中止构造。
+在维护前请核对固件及电机适用性，备份原参数并停止其他控制发送。两种授权互相独立。
 
-| 开关 | 说明 |
+| 选项 | 行为 |
 | --- | --- |
-| `P7(..., apply_v2_current_loop_patch=True/False)` | 显式开关；`None` 时看环境变量 |
-| `LINKERBOT_P7_V2_CURRENT_LOOP_PATCH` | 默认开启；设为 `0`/`false`/`off` 关闭 |
+| `apply_v2_current_loop_patch=None`（默认） | 使用下列环境变量，未设置或为空时仅检查 |
+| `apply_v2_current_loop_patch=True` | 允许在发现差异时失能对应电机、写入四项增益、保存并读回 |
+| `apply_v2_current_loop_patch=False` | 跳过本补丁的检查和写入，仅限已独立验证增益的设备 |
+| `LINKERBOT_P7_V2_CURRENT_LOOP_PATCH` | `1/true/yes/on` 授权写入，`0/false/no/off` 跳过，其他非空值报错 |
 
-实现位于 `linkerbot_arm.arm.p7.v2_current_loop_patch`。关闭开关或删除该模块及其在
-`P7._ensure_v2_current_loop_patch` 中的调用点即可完整移除补丁。
+构造参数只接受布尔值或上述默认值。显式布尔值优先于环境变量。完成维护后请移除写入授权，
+避免 ROS 进程或自动重连继承该设置。任一写入失败时已保存的配置不会自动回滚。
 
 ### move_l 参数速查
 

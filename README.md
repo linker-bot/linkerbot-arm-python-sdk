@@ -60,8 +60,11 @@ with A7(side="left", interface_name="can0") as arm:
 
 Replace `A7` with `A7lite`, `P7` or `H75` for other models, and use `side="right"` for a right arm.
 Construction opens CAN, checks the motors and reads their initial state. The context manager closes the connection.
-P7 also checks the PTM mode of joints 6 and 7. When necessary it enters Rest,
-writes and saves the Flash mode, then verifies the readback; an existing PTM configuration skips writes.
+On this branch, P7 checks PTM mode and current-loop gains for joints 6 and 7.
+A mismatch raises `StateError` without writing Flash by default. During maintenance,
+`configure_v2_ptm=True` permits mode migration and `apply_v2_current_loop_patch=True`
+permits gain updates independently. Check for an inherited
+`LINKERBOT_P7_V2_CURRENT_LOOP_PATCH=1` before connecting. Release 1.0.1 could write both settings automatically.
 Set velocity and acceleration explicitly before moving. See the [P7 reference](docs/zh/src/reference/p7/README.md).
 
 `set_angles()` submits a seven-joint target without SDK trajectory planning.

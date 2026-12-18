@@ -95,7 +95,10 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     Joints 5-6 use :class:`linkerbot_arm.arm.p7.motor_v2.MotorV2`
     (packed-frame protocol, Motorevo P-T-M / 力位混合 mode with drive-side
     position PD + torque feedforward — no internal trajectory generator).
-    Init idempotently writes Flash Control Mode ``0x02`` on those joints.
+    Construction verifies Flash Control Mode and current-loop gains by default.
+    Only opt in to persistent changes during maintenance. ``configure_v2_ptm``
+    permits mode migration. ``apply_v2_current_loop_patch`` controls gains
+    independently and takes precedence over LINKERBOT_P7_V2_CURRENT_LOOP_PATCH.
 
     To unify behaviour across the mixed motor types, the motion methods
     (:meth:`move_j` / :meth:`move_l`) raise per-joint velocity / acceleration
@@ -112,6 +115,8 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         tcp_offset: list[float] = [0.0, 0.0, 0.0],
         world_frame: Literal["urdf", "maestro"] = "urdf",
         apply_v2_current_loop_patch: bool | None = None,
+        *,
+        configure_v2_ptm: bool = False,
     ) -> None:
         if side not in ("left", "right"):
             raise ValueError(f"side must be 'left' or 'right', got {side!r}")
@@ -119,7 +124,12 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             raise ValueError(
                 f"world_frame must be 'urdf' or 'maestro', got {world_frame!r}"
             )
-        self._apply_v2_current_loop_patch = apply_v2_current_loop_patch
+        from linkerbot_arm.arm.p7 import v2_current_loop_patch as patch
+
+        if not isinstance(configure_v2_ptm, bool):
+            raise TypeError("configure_v2_ptm must be a bool")
+        # Resolve both permissions before opening the bus or changing either setting.
+        gain_policy = patch.resolve_policy(apply_v2_current_loop_patch)
         with arm_dispatcher(
             self, "p7", side, interface_name, interface_type, CANMessageDispatcher
         ) as self._can_dispatcher:
@@ -143,9 +153,9 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._closed: bool = False
             self._polling: bool = False
             self._check_motors()
-            self._ensure_v2_ptm_mode()
-            # Temporary removable patch: current-loop Flash before heartbeats.
-            self._ensure_v2_current_loop_patch()
+            self._ensure_v2_ptm_mode(allow_write=configure_v2_ptm)
+            if gain_policy is not False:
+                self._ensure_v2_current_loop_patch(allow_write=gain_policy is True)
             for motor in self._motors:
                 motor.read_initial_state()
             for motor in self._motors:
@@ -160,19 +170,17 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     def _check_motors(self) -> None:
         check_motors(self._motors)
 
-    def _ensure_v2_ptm_mode(self) -> None:
+    def _ensure_v2_ptm_mode(self, *, allow_write: bool) -> None:
         """Ensure P-T-M on V2 joints before initial feedback and heartbeats."""
         for motor in self._motors:
             if isinstance(motor, MotorV2):
-                motor.ensure_ptm_mode()
+                motor.ensure_ptm_mode(allow_write=allow_write)
 
-    def _ensure_v2_current_loop_patch(self) -> None:
+    def _ensure_v2_current_loop_patch(self, *, allow_write: bool) -> None:
         """Optional temporary Id/Iq Flash patch; see ``v2_current_loop_patch``."""
         from linkerbot_arm.arm.p7 import v2_current_loop_patch as patch
 
-        if not patch.is_enabled(self._apply_v2_current_loop_patch):
-            return
-        patch.apply_v2_current_loop_patch(self._motors)
+        patch.apply_v2_current_loop_patch(self._motors, allow_write=allow_write)
 
     def _on_bus_error(self, error: Exception) -> None:
         self._bus_error = error

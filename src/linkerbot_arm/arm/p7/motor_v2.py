@@ -160,7 +160,7 @@ class MotorV2:
     - **Sensor data arrives unsolicited** via feedback frames (one per
       received command frame on the same ID). No polling needed.
     - **Flash Control Mode** must be P-T-M (``0x02``). :meth:`ensure_ptm_mode`
-      writes and saves that value idempotently during P7 init.
+      verifies the mode and requires explicit permission to change it.
 
     Parameters
     ----------
@@ -561,8 +561,7 @@ class MotorV2:
         """Probe the motor via Flash Control Mode read.
 
         Read-only, no motion. Returns True if the motor responds. Mode
-        value is not enforced here — :meth:`ensure_ptm_mode` brings Flash
-        to P-T-M during P7 init before control frames are sent.
+        value is checked separately by :meth:`ensure_ptm_mode` during P7 init.
         """
         try:
             self._read_flash_param(_FLASH_INDEX_CONTROL_MODE, timeout_s)
@@ -570,13 +569,15 @@ class MotorV2:
             return False
         return True
 
-    def ensure_ptm_mode(self, timeout_s: float = 0.2) -> None:
-        """Idempotently set Flash Control Mode to P-T-M (``0x02``) and save.
+    def ensure_ptm_mode(
+        self, timeout_s: float = 0.2, *, allow_write: bool = False
+    ) -> None:
+        """Verify P-T-M (``0x02``) and optionally migrate the Flash control mode.
 
         Must run while the drive is in Rest and before any P-T-M control
         frames are streamed. Skips write+save when Flash already reports
-        ``0x02``. Raises :class:`StateError` if the post-save readback does
-        not match.
+        ``0x02``. Raises :class:`StateError` on mismatch unless writes are
+        explicitly allowed and the new setting is verified.
         """
         data = self._read_flash_param(_FLASH_INDEX_CONTROL_MODE, timeout_s)
         mode_value = int.from_bytes(data[:4], "little", signed=True)
@@ -587,6 +588,12 @@ class MotorV2:
             )
             return
 
+        if allow_write is not True:
+            raise StateError(
+                f"{describe_motor(self._id)} Flash Control Mode={mode_value}, "
+                f"expected P-T-M ({_FLASH_MODE_PTM}). Verify the drive configuration "
+                "before opting in to migration with configure_v2_ptm=True."
+            )
         logger.info(
             "Motor %d Flash Control Mode = %d; writing P-T-M (2) and saving",
             self._id,

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- P7 now verifies wrist PTM mode and current-loop gains without writing Flash by default. A mismatch stops construction with `StateError`. For maintenance, authorize mode migration with `configure_v2_ptm=True` and gain changes independently with `apply_v2_current_loop_patch=True`. Explicit gain opt-in via `LINKERBOT_P7_V2_CURRENT_LOOP_PATCH` remains supported. The low-level `MotorV2.ensure_ptm_mode()` also requires `allow_write=True` to persist a change.
+
 ## [1.0.1] - 2026-12-15
 
 ### Added

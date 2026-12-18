@@ -56,7 +56,7 @@ def constructed_arm(request, monkeypatch):
             def read_initial_state(self):
                 events.append(("initial", self._id))
 
-            def ensure_ptm_mode(self, timeout_s=0.2):
+            def ensure_ptm_mode(self, timeout_s=0.2, *, allow_write=False):
                 events.append(("ptm", self._id))
 
             def has_initial_data(self):
@@ -108,8 +108,8 @@ def constructed_arm(request, monkeypatch):
 
         monkeypatch.setattr(module, "send_checked", confirm_report_off)
 
-    def construct(side):
-        arm = cls(side, "arm-lifecycle-" + uuid.uuid4().hex, "virtual")
+    def construct(side, **options):
+        arm = cls(side, "arm-lifecycle-" + uuid.uuid4().hex, "virtual", **options)
         monkeypatch.setattr(
             arm._motion_timer, "wait_done", lambda: events.append(("wait_motion",))
         )
