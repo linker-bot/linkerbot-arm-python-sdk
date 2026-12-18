@@ -9,9 +9,9 @@ P7 是一款 7 自由度机械臂。同一 CAN 总线上混合使用两种电机
 
 ## 快速开始
 
-构造 P7 时会检查电机并初始化连接。第 6、7 关节若尚未配置为 P-T-M，
-SDK 会先发送 Rest 指令，再写入、保存并读回确认控制模式。显式启动轮询计划后才安排腕轴心跳。
-因此，即使只读取状态，构造也可能修改电机 Flash；不会自动使能电机。
+本分支默认只核对第 6、7 关节的 Flash 控制模式和电流环增益，不自动改写或保存参数。
+配置不匹配时抛出 `StateError` 并清理连接。连接过程仍会查询设备并发送 Rest 帧读取初始状态，
+不会自动使能。显式启动轮询计划后才安排腕轴心跳。1.0.1 的旧行为和升级注意事项见[迁移说明](../../../../MIGRATION.md)。
 
 ```python
 from linkerbot_arm import P7, PollingPlan
@@ -34,10 +34,12 @@ with P7(
 | `interface_type` | `str`                   | `"socketcan"`     | CAN 接口类型            |
 | `tcp_offset`     | `list[float]`           | `[0.0, 0.0, 0.0]` | 相对末端 link 坐标系的 XYZ 平移，单位 m |
 | `world_frame`    | `"urdf"` \| `"maestro"` | `"urdf"`          | 世界坐标系约定          |
+| `apply_v2_current_loop_patch` | `bool` 或 `None` | `None` | 默认核对增益。显式值优先于环境变量，详见[配置说明](config.md) |
+| `configure_v2_ptm` | `bool`，仅关键字 | `False` | 仅在维护时设为 `True` 允许迁移控制模式 |
 
-构造时会自动检查所有 7 个电机是否在线，再确保 V2 电机的 Flash Control Mode 为 `0x02`（P-T-M）。
-已处于 P-T-M 时跳过写入和保存。需要切换时，每个 V2 电机保存后等待 1 秒再读回；
-模式不符或通信失败会中止构造并清理连接，已经写入的模式不会自动回滚。
+构造时先检查 7 个电机是否在线，再核对 V2 电机的 Flash Control Mode 为 `0x02`（P-T-M）和电流环参数。
+两类写入需分别授权，配置匹配时跳过写入。显式迁移模式时先进入 Rest，保存后等待 1 秒再读回。
+任何一项失败都会中止构造并清理连接。已写入的参数不会自动回滚。
 
 CAN ID：左臂 `61–67`，右臂 `51–57`（与关节顺序 L1..L7 / R1..R7 对应）。
 
@@ -52,7 +54,7 @@ CAN ID：左臂 `61–67`，右臂 `51–57`（与关节顺序 L1..L7 / R1..R7 �
 - `ImportError`: 未安装 `kinetix` 可选依赖（Pinocchio）
 - `ValueError`: `side` 或 `world_frame` 参数非法
 - `StateError`: 电机未响应 CAN 总线 / 初始数据读取失败
-- `StateError`: V2 控制模式保存后读回值不是 `0x02`
+- `StateError`: V2 控制模式或电流环增益与预期不符，或授权写入后读回失败
 - `TimeoutError` / `CANError`: 模式读写或其他初始化通信失败
 
 > **URDF 文件路径**：`src/linkerbot_arm/arm/kinetix/urdf/p7__left.urdf` 和 `p7__right.urdf`

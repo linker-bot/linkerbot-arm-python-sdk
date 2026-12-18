@@ -56,8 +56,10 @@ with A7(side="left", interface_name="can0") as arm:
 
 使用 A7lite、P7 或 H75 时，将 `A7` 换成对应类；右臂使用 `side="right"`。
 构造时会打开 CAN、检查电机并读取初始状态，`with` 退出时关闭连接。
-P7 还会检查第 6、7 关节的 PTM 控制模式，必要时进入 Rest 并写入、保存 Flash；
-模式已正确时跳过写入。运动前须显式设置速度和加速度，详见 [P7 API](docs/zh/src/reference/p7/README.md)。
+本分支的 P7 默认核对第 6、7 关节的 PTM 控制模式和电流环增益，发现不符时抛出 `StateError`，不改写 Flash。
+仅在维护时分别使用 `configure_v2_ptm=True` 和 `apply_v2_current_loop_patch=True` 授权模式迁移和增益更新。
+连接前注意检查进程是否继承了 `LINKERBOT_P7_V2_CURRENT_LOOP_PATCH=1`。已发布的 1.0.1 仍可能自动改写这两项配置。
+运动前须显式设置速度和加速度，详见 [P7 API](docs/zh/src/reference/p7/README.md)。
 
 `set_angles()` 直接提交七轴目标，不做 SDK 轨迹规划；`move_j()` 规划到关节终点；
 `move_p()` 规划到末端终点，不保证走直线；`move_l()` 要求末端走直线。

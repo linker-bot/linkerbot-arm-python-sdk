@@ -22,7 +22,11 @@ with A7(side="left", interface_name="can0") as arm:
         print(snapshot.angles)
 ```
 
-This example does not explicitly enable or home the arm. Connecting still starts queries and model initialization; P7 may also configure PTM mode and start heartbeats. Check the physical pose before enabling motion.
+This example does not enable or home the arm. On this branch, P7 checks wrist PTM mode
+and current-loop gains without persisting changes by default. A mismatch stops initialization.
+Check for inherited gain write permissions before connecting. Initialization still sends queries
+and Rest frames. Start polling before enabling a P7 to maintain wrist heartbeats.
+Check the physical pose before enabling motion.
 
 ## 3. Choose Device Features
 

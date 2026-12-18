@@ -92,6 +92,11 @@ def test_all_original_signatures(relative, record):
             assert inspect.signature(method) == inspect.signature(
                 inspect.unwrap(method)
             )
+        if name == "P7.__init__":
+            signature = {
+                **signature,
+                "args": signature["args"] + ", *, configure_v2_ptm: bool=False",
+            }
         if name in ("A7.start_polling", "P7.start_polling"):
             signature = {
                 **signature,

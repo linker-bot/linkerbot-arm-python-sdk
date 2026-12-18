@@ -84,9 +84,14 @@ SocketCAN 关闭失败记录警告；资源保留到实际释放成功，可再�
 
 ### P7 的 PTM 控制
 
-P7 第 6、7 关节已同步完整 SDK 的 PTM 控制修复。整臂方法签名保持不变，
-但构造会检查控制模式，必要时将电机 Flash Control Mode 从旧模式改为 `0x02`、保存并读回验证。
-V2 位置增益初始值改为 Kp=4、Kd=15，速度前馈默认为零；
+1.0.1 构造 P7 时可能自动写入第 6、7 关节的 PTM 模式及电流环增益。
+本分支保留原有位置参数，新增仅关键字参数 `configure_v2_ptm=False`。默认核对两项配置，
+遇到不匹配时抛出 `StateError`，不会自动修复。请检查服务进程中现有的
+`LINKERBOT_P7_V2_CURRENT_LOOP_PATCH`，显式开启时仍会授权增益写入。
+维护流程需要迁移模式时使用 `configure_v2_ptm=True`，需要更新增益时另行指定
+`apply_v2_current_loop_patch=True`。升级不会自动回滚之前的写入。
+
+V2 位置环初始值为 Kp=15、Kd=4，速度前馈默认为零。
 `set_velocity_kps()` / `set_velocity_kis()` 对这两个关节无操作，
 `set_velocities()` 只更新其主机规划速度缓存。旧 Servo 参数不能直接作为 PTM 调参依据。
 

@@ -57,6 +57,21 @@ _CLASSES = {
 def test_pre_migration_api_snapshot_is_current() -> None:
     for path, cls in _CLASSES.items():
         expected = SNAPSHOT["classes"][path]
+        if cls is P7:
+            # Allow only the new keyword-only maintenance option.
+            def with_ptm_option(signature):
+                return signature.replace(
+                    ") -> None", ", *, configure_v2_ptm: bool = False) -> None"
+                )
+
+            expected = {
+                **expected,
+                "signature": with_ptm_option(expected["signature"]),
+                "methods": {
+                    **expected["methods"],
+                    "__init__": with_ptm_option(expected["methods"]["__init__"]),
+                },
+            }
         module = expected["module"]
         if cls is CanInterface:
             # The frozen dataclass is now re-exported from transport.
