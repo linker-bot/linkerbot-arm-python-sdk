@@ -182,7 +182,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         without it, poll at the configured rate. No Flash writes. Queued
         batches do not accumulate and missed ticks are not sent in a burst.
         """
-        _validate_polling_plan(plan, model="A7 Lite", max_hz=400)
+        _validate_polling_plan(plan, model="A7 Lite")
         # Type2 always contains both joint state and temperature.
         frequency_hz = max(plan.joint_state_hz, plan.temperature_hz)
         with self._motion_timer._lock:
@@ -205,7 +205,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             missing = set()
             slots = None
 
-            def query(_notify, indices=range(len(queries))):
+            def query(_notify, indices=range(len(queries)), deadline=None):
                 nonlocal next_health_check, missing
                 now = time.monotonic()
                 if now >= next_health_check:
@@ -228,8 +228,6 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     last_seen[i] = seq
                     owed = pending_replies[i]
                     pending_replies[i] = max(0, owed - new_samples)
-                    if slots is not None and slots.covers_query(motor):
-                        continue
                     # Query and control replies carry identical Type2 IDs. Reserve
                     # the replies which pending queries could account for before
                     # using one extra sample to credit a real control send.
@@ -251,7 +249,9 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     queried.append(i)
                 if not frames:
                     return None
-                receipt = dispatcher._submit_target_frames(frames)
+                receipt = dispatcher._submit_target_frames(
+                    frames, deadline_at_s=deadline
+                )
                 for i in queried:
                     # Allow one late query reply without building up permanent
                     # debt if an axis stops replying or the transport drops frames.
@@ -291,13 +291,13 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 if slots is None:
                     tasks = [PeriodicTask(interval_s, query)]
                 else:
-                    tasks = []
-                    for i in range(len(queries)):
-                        task = PeriodicTask(
-                            interval_s, lambda notify, i=i: query(notify, (i,))
+                    tasks = [
+                        slots.query_task(
+                            motor,
+                            lambda notify, deadline, i=i: query(notify, (i,), deadline),
                         )
-                        task.next_due = slots.phase(i)
-                        tasks.append(task)
+                        for i, motor in enumerate(self._motors)
+                    ]
                 scheduler_for(dispatcher).replace(self, tasks)
             except BaseException:
                 if slots is not None:

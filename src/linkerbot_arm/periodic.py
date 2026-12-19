@@ -36,11 +36,13 @@ class PeriodicTask:
     deadline: float = 0.0
     next_due: float = 0.0
     ready: Callable[[], bool] | None = None
+    clocked: bool = False  # begin(notify, due) on a fixed phase grid
     _retry_on_timeout: bool = field(
         default=False, init=False, repr=False, compare=False
     )
     _send_receipt: SendReceipt | None = field(default=None, init=False, repr=False)
     _waiting_for_send: bool = field(default=False, init=False, repr=False)
+    _phase_origin: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         if (
@@ -126,6 +128,40 @@ class PeriodicScheduler:
             if thread.is_alive():
                 raise RuntimeError("arm periodic worker did not stop")
 
+    @staticmethod
+    def _clocked_due(task, now):
+        if task._phase_origin is None:
+            task._phase_origin = task.next_due or now
+        origin, gap = task._phase_origin, task.interval_s
+        elapsed = int((now - origin) / gap)
+        due = origin + elapsed * gap
+        if origin + (elapsed + 1) * gap <= now:
+            elapsed += 1
+            due = origin + elapsed * gap
+        return due, origin + (elapsed + 1) * gap
+
+    def _ordered_batches(self):
+        """Yield overdue clocked slots in chronological order across owners."""
+        now = time.monotonic()
+        due, rest = [], []
+        for owner, tasks in self._tasks.items():
+            remaining = []
+            for task in tasks:
+                if task.clocked and task.next_due <= now:
+                    tick, _ = self._clocked_due(task, now)
+                    due.append((tick, owner, tasks, (task,)))
+                else:
+                    remaining.append(task)
+            if remaining:
+                rest.append((owner, tasks, remaining))
+        if len(due) > 1:
+            # H75 half-step writes must follow the preceding query when
+            # the OS wakes us after both deadlines.
+            due.sort(key=lambda slot: slot[0])
+        for _, owner, tasks, selected in due:
+            yield owner, tasks, selected
+        yield from rest
+
     def _run(self):
         while True:
             # Clear before inspecting pending replies/tasks. Anything arriving
@@ -136,8 +172,8 @@ class PeriodicScheduler:
                     self._thread = None
                     return
                 nearest = time.monotonic() + 1.0
-                for owner, tasks in tuple(self._tasks.items()):
-                    for task in tasks:
+                for owner, tasks, selected in self._ordered_batches():
+                    for task in selected:
                         if self._tasks.get(owner) is not tasks:
                             break
                         if task.ready is not None and not task.ready():
@@ -210,8 +246,12 @@ class PeriodicScheduler:
                                 # Retain the clock phase instead of accumulating
                                 # one OS wake-up delay on every cycle. Skip late
                                 # ticks rather than issuing catch-up bursts.
-                                if task.next_due == 0.0:
+                                if task.clocked:
+                                    due, task.next_due = self._clocked_due(task, now)
+                                    pending = task.begin(self.wake, due)
+                                elif task.next_due == 0.0:
                                     task.next_due = now + task.interval_s
+                                    pending = task.begin(self.wake)
                                 else:
                                     ticks = (
                                         int((now - task.next_due) / task.interval_s) + 1
@@ -222,7 +262,7 @@ class PeriodicScheduler:
                                     # leave the next tick at/before this one.
                                     if task.next_due <= now:
                                         task.next_due += task.interval_s
-                                pending = task.begin(self.wake)
+                                    pending = task.begin(self.wake)
                                 if self._tasks.get(owner) is not tasks:
                                     # begin() can synchronously stop/replace its
                                     # owner before returning a new relay request.
@@ -239,8 +279,10 @@ class PeriodicScheduler:
                                     pending = None
                                 elif isinstance(pending, SendReceipt):
                                     # Send-only work has no matched response.
-                                    # Keep at most one batch in the FIFO.
-                                    task._send_receipt = pending
+                                    # Clocked slots bound pending reads themselves:
+                                    # an outstanding read cannot suppress a position.
+                                    if not task.clocked:
+                                        task._send_receipt = pending
                                     pending = None
                                 task.pending = pending
                                 task.deadline = now + task.interval_s
@@ -256,7 +298,8 @@ class PeriodicScheduler:
                                 task.pending.cancel()
                                 task.pending = None
                             task._retry_on_timeout = False
-                            task.next_due = time.monotonic() + task.interval_s
+                            if not task.clocked:
+                                task.next_due = time.monotonic() + task.interval_s
                             nearest = min(nearest, task.next_due)
                             logger.exception("Arm periodic task failed")
                 timeout = max(0.0, nearest - time.monotonic())

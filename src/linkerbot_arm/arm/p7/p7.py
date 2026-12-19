@@ -200,7 +200,7 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         try:
             if combined_interval is not None:
                 slots = start_feedback_slots(
-                    self._can_dispatcher, combined_interval, self._motors, layout="p7"
+                    self._can_dispatcher, combined_interval, self._motors
                 )
             # FA includes temperature; a single stream satisfies both.
             wrist_rate = max(plan.joint_state_hz, plan.temperature_hz)

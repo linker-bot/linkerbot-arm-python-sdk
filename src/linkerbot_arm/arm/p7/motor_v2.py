@@ -675,64 +675,40 @@ class MotorV2:
         )
         self._feedback_interval = min(feedback_interval, _HEARTBEAT_INTERVAL_S)
         self._feedback_loss_logged = False
-        slots = active_feedback_slots(self._dispatcher)
-
-        def tick(notify):
-            if slots is not None and slots.covers_query(self):
-                return None
-            if slots is not None and slots.scheduled(self):
-                return self._poll_complete_state(
-                    self._feedback_interval, reuse_control=False
-                )
-            return self._heartbeat_once(notify)
-
-        task = PeriodicTask(self._feedback_interval, tick)
-        if slots is not None:
-            task.next_due = slots.phase_for(self)
+        task = PeriodicTask(self._feedback_interval, self._heartbeat_once)
         scheduler_for(self._dispatcher).replace(self, [task])
 
     def _start_planned_polling(self, interval_s: float | None) -> None:
         """Read FA if requested and keep the idle watchdog serviced."""
         self._stop_event.clear()
         self._feedback_loss_logged = False
-        if interval_s is None:
-            scheduler_for(self._dispatcher).replace(
-                self,
-                [
-                    PeriodicTask(
-                        _HEARTBEAT_INTERVAL_S,
-                        lambda _: self._poll_complete_state(
-                            _HEARTBEAT_INTERVAL_S, query=False
-                        ),
-                    )
-                ],
-            )
-            return
         slots = active_feedback_slots(self._dispatcher)
-        if slots is not None and slots.interval_s != interval_s:
-            # A faster temperature plan uses its own FA clock.
-            slots = None
-
-        def tick(_notify):
-            if slots is not None and slots.covers_query(self):
-                return None
-            return self._poll_complete_state(
-                interval_s, reuse_control=slots is None or not slots.scheduled(self)
-            )
-
-        task = PeriodicTask(interval_s, tick)
+        tasks = []
         if slots is not None:
-            task.next_due = slots.phase_for(self)
-        tasks = [task]
-        if interval_s > _HEARTBEAT_INTERVAL_S:
-            tasks.append(
-                PeriodicTask(
-                    _HEARTBEAT_INTERVAL_S,
-                    lambda _: self._poll_complete_state(
-                        _HEARTBEAT_INTERVAL_S, query=False
-                    ),
-                )
+            tasks.append(slots.query_task(
+                self,
+                lambda _notify, deadline: self._poll_complete_state(
+                    slots.interval_s, reuse_control=not slots.scheduled(self),
+                    deadline=deadline,
+                ),
+            ))
+        extra_rate = (
+            0.0 if interval_s is None else
+            1 / interval_s - (0 if slots is None else 1 / slots.interval_s)
+        )
+        if extra_rate > 1e-9:
+            extra_interval = 1 / extra_rate
+            task = PeriodicTask(
+                extra_interval, lambda _: self._poll_complete_state(extra_interval)
             )
+            if slots is not None:
+                task.next_due = slots.phase_for(self) + slots.interval_s / 14
+            tasks.append(task)
+        if interval_s is None or interval_s > _HEARTBEAT_INTERVAL_S:
+            tasks.append(PeriodicTask(
+                _HEARTBEAT_INTERVAL_S,
+                lambda _: self._poll_complete_state(_HEARTBEAT_INTERVAL_S, query=False),
+            ))
         scheduler_for(self._dispatcher).replace(self, tasks)
 
     def stop_polling(self) -> None:
@@ -776,7 +752,9 @@ class MotorV2:
             elif not self._pending_enables and self._heartbeat_ready:
                 self._dispatcher.send(build_message())
 
-    def _poll_complete_state(self, interval: float, *, reuse_control=True, query=True):
+    def _poll_complete_state(
+        self, interval: float, *, reuse_control=True, query=True, deadline=None
+    ):
         """Read state independently of targets, retaining the idle watchdog hold."""
         now = time.monotonic()
         received = self._feedback.angle_received_at
@@ -787,7 +765,7 @@ class MotorV2:
         dispatcher = self._dispatcher
         with _try_target_lock(dispatcher) as acquired:
             if not acquired:
-                return _HEARTBEAT_LOCK_RETRY
+                return _HEARTBEAT_LOCK_RETRY if deadline is None else None
             if self._pending_enables or not self._heartbeat_ready:
                 return
             last_control = None
@@ -859,7 +837,7 @@ class MotorV2:
                 if pending is not None and not pending.done():
                     return
                 self._feedback_query_receipt = dispatcher._submit_target_frames(
-                    (message,)
+                    (message,), deadline_at_s=deadline
                 )
             else:
                 dispatcher.send(message)

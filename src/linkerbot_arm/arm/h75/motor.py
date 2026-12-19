@@ -313,13 +313,11 @@ class H75Motor:
             current=current * (self._current_full_scale_a / 16384), timestamp=now
         )
         received = feedback_received_at()
-        self._motion_feedback.update(
-            {
-                SensorType.POSITION: (self._angle.angle, received),
-                SensorType.VELOCITY: (self._velocity.velocity, received),
-                SensorType.CURRENT: (self._current.current, received),
-            }
-        )
+        self._motion_feedback.update({
+            SensorType.POSITION: (self._angle.angle, received),
+            SensorType.VELOCITY: (self._velocity.velocity, received),
+            SensorType.CURRENT: (self._current.current, received),
+        })
         self._combined_received_at = received
         if (notify := self._snapshot_received) is not None:
             notify(self)
@@ -615,10 +613,13 @@ class H75Motor:
         joint_index = self._id % 10 - 1
         if combined_interval_s is not None:
             relay = self._get_relay(_COMBINED_QUERY)
-
+            slots = active_feedback_slots(self._dispatcher)
+            message = can.Message(
+                arbitration_id=self._id, data=bytes([_COMBINED_QUERY]), is_extended_id=False
+            )
             warned = False
 
-            def begin_combined(notify):
+            def begin_combined(notify, deadline=None):
                 nonlocal warned
                 if self._stop_event.is_set():
                     return None
@@ -631,9 +632,16 @@ class H75Motor:
                         warned = True
                 else:
                     warned = False
+                if deadline is not None:
+                    return self._dispatcher._submit_target_frames(
+                        (message,), deadline_at_s=deadline
+                    )
                 return self._begin_poll(relay, _COMBINED_QUERY, notify)
 
-            task = PeriodicTask(combined_interval_s, begin_combined)
+            task = (
+                slots.query_task(self, begin_combined) if slots is not None
+                else PeriodicTask(combined_interval_s, begin_combined)
+            )
             self._combined_received_at = None
             self._combined_active = True
             try:
@@ -649,22 +657,15 @@ class H75Motor:
             # probes finish in different rounds. Position writes do not consume
             # a query slot because they have no complete-state reply.
             epoch = time.monotonic() // task.interval_s * task.interval_s
-            slots = active_feedback_slots(self._dispatcher)
-            task.next_due = (
-                slots.phase_for(self)
-                if slots is not None
-                else epoch + task.interval_s * max(0, joint_index) / 7
-            )
+            if slots is None:
+                task.next_due = epoch + task.interval_s * max(0, joint_index) / 7
             tasks.append(task)
         for sensor_type, interval_s in intervals.items():
             sensor_type = SensorType(sensor_type)
             if combined_interval_s is not None and sensor_type in phases:
                 # Use the current in 0x94 unless a higher independent rate
                 # was requested. Position and velocity remain combined.
-                if (
-                    sensor_type != SensorType.CURRENT
-                    or interval_s >= combined_interval_s
-                ):
+                if sensor_type != SensorType.CURRENT or interval_s >= combined_interval_s:
                     continue
             cmd = int(sensor_type)
             relay = self._get_relay(cmd)

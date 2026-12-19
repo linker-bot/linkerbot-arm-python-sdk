@@ -1,8 +1,6 @@
 """Default complete-frame scheduler and unsupported-firmware errors."""
 
 import time
-from concurrent.futures import Future
-from threading import Event, Thread
 from types import SimpleNamespace
 
 import can
@@ -25,6 +23,7 @@ class ReportingDispatcher(Dispatcher):
         self.control_replies = set()
         self.reply_type = reply_type
         self.destination = destination
+        self.enabled = False
         super().__init__()
 
     def subscribe(self, callback):
@@ -46,7 +45,10 @@ class ReportingDispatcher(Dispatcher):
 
     def reply(self, mid):
         reply = can.Message(
-            arbitration_id=(self.reply_type << 24) | (mid << 8) | self.destination,
+            arbitration_id=(
+                (self.reply_type << 24) | (self.enabled << 23) | (mid << 8)
+                | self.destination
+            ),
             data=bytes.fromhex("800080008000012c"),
             is_extended_id=True,
         )
@@ -54,7 +56,7 @@ class ReportingDispatcher(Dispatcher):
             callback(reply)
 
 
-@pytest.mark.parametrize("bad", [-1, 401, float("nan"), float("inf"), True])
+@pytest.mark.parametrize("bad", [-1, 501, float("nan"), float("inf"), True])
 def test_invalid_rate_is_rejected_before_any_change(bad):
     d = ReportingDispatcher()
     arm = make_arm(A7lite, d)
@@ -141,9 +143,7 @@ def test_real_control_reply_replaces_only_its_axis_and_only_once(manual_polling)
     assert poll() == ids
 
 
-def test_missing_query_does_not_hide_missing_feedback_or_reuse_late_poll(
-    manual_polling,
-):
+def test_missing_query_does_not_hide_missing_feedback_or_reuse_late_poll(manual_polling):
     arm, dispatcher, poll = manual_polling
     ids = list(range(51, 58))
     assert poll() == ids
@@ -172,25 +172,13 @@ def test_stale_control_reply_does_not_replace_a_query(manual_polling, monkeypatc
 
 def test_missing_slotted_type2_does_not_update_cache_and_next_slot_queries(monkeypatch):
     tasks = {}
-    queued = Event()
     scheduler = SimpleNamespace(
         replace=lambda owner, new: tasks.update({owner: new}),
         remove=lambda owner: tasks.pop(owner, None),
-        wake=queued.set,
+        wake=lambda: None,
     )
     # Keep the synthetic deadlines ahead of the transport's real clock.
     clock = SimpleNamespace(now=time.monotonic() + 10.0)
-
-    class ManualAdmission(Future):
-        def result(self, timeout=None):
-            return super().result(timeout=1)
-
-    position_plan = feedback_slots._PositionPlan
-    monkeypatch.setattr(
-        feedback_slots,
-        "_PositionPlan",
-        lambda *args: position_plan(*args, admission=ManualAdmission()),
-    )
     monkeypatch.setattr(feedback_slots, "scheduler_for", lambda _: scheduler)
     monkeypatch.setattr(
         feedback_slots, "time", SimpleNamespace(monotonic=lambda: clock.now)
@@ -199,43 +187,32 @@ def test_missing_slotted_type2_does_not_update_cache_and_next_slot_queries(monke
     dispatcher = ReportingDispatcher()
     arm = make_arm(A7lite, dispatcher)
     arm._closed = False
-    worker = None
     try:
-        arm.start_polling(PollingPlan(joint_state_hz=400))
+        arm.start_polling(PollingPlan(joint_state_hz=500))
         slots = dispatcher._feedback_slots
+        assert slots.interval_s == .002
         motors = arm._motors
         old_samples = [motor._type2_sample for motor in motors]
         dispatcher.respond = False
         clock.now += 0.0001
-        errors = []
-
-        def submit():
-            try:
-                arm._set_angles([0.0] * 7)
-            except Exception as error:
-                errors.append(error)
-
-        worker = Thread(target=submit)
-        worker.start()
-        assert queued.wait(1)
+        arm._set_angles([0.0] * 7)
         for axis, motor in enumerate(motors):
-            clock.now = slots.phase_for(motor) + slots.interval_s + 1e-9
-            tasks[slots][axis].begin(None)
+            due = slots.phase_for(motor) + slots.interval_s
+            clock.now = due + 1e-9
+            before = len(dispatcher.sent)
+            assert tasks[arm][axis].begin(None, due) is None
             motor._target_receipt.result(timeout=1)
-            assert tasks[arm][axis].begin(None) is None
+            assert [f.arbitration_id >> 24 for f in dispatcher.sent[before:]] == [18]
             assert motor._type2_sample == old_samples[axis]
-            if axis + 1 < len(motors):
-                # Another joint's position has not been sent in this slot.
-                assert tasks[arm][axis + 1].begin(None) is not None
-        worker.join(1)
-        assert not errors
         for axis, motor in enumerate(motors):
-            clock.now = slots.phase_for(motor) + 2 * slots.interval_s + 1e-9
-            assert tasks[arm][axis].begin(None) is not None
+            due = slots.phase_for(motor) + 2 * slots.interval_s
+            clock.now = due + 1e-9
+            receipt = tasks[arm][axis].begin(None, due)
+            assert receipt is not None
+            receipt.result(timeout=1)
+            assert dispatcher.sent[-1].arbitration_id >> 24 == 24
             assert motor._type2_sample == old_samples[axis]
     finally:
-        if worker is not None:
-            worker.join(1)
         arm.stop_polling()
         dispatcher._tx.close()
 

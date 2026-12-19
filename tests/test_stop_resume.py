@@ -57,6 +57,9 @@ def arm_factory():
     yield create
     for d in resources:
         d.release.set()
+        scheduler = getattr(d, "_arm_periodic_scheduler", None)
+        if scheduler is not None:
+            scheduler.close()
         d._tx.close()
 
 

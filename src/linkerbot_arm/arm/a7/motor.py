@@ -424,8 +424,8 @@ class A7Motor:
     def _read_packed_ranges(self, timeout_s: float) -> None:
         """Read optional firmware capability without assuming factory ranges.
 
-        Explicit float-register polling can still be used without these ranges.
-                Never write or persist drive parameters here.
+Explicit float-register polling can still be used without these ranges.
+        Never write or persist drive parameters here.
         """
         self._packed_ranges = None
         try:
@@ -477,7 +477,6 @@ class A7Motor:
     def _probe_current_feedback(self) -> None:
         if self._packed_ranges is None:
             raise StateError(f"Motor {self._id}: packed ranges required for 0x08")
-
         def read_mode():
             return self._read_register(
                 InternalSensorType.CONTROL_MODE, _STARTUP_POLL_TIMEOUT_S
@@ -507,7 +506,9 @@ class A7Motor:
                 _STARTUP_POLL_TIMEOUT_S,
             )
         except TimeoutError as error:
-            raise StateError(f"Motor {self._id}: no complete 0x08 feedback") from error
+            raise StateError(
+                f"Motor {self._id}: no complete 0x08 feedback"
+            ) from error
 
     def start_polling(self, intervals: dict[SensorType, float]) -> None:
         self._start_polling(intervals, None)
@@ -524,7 +525,11 @@ class A7Motor:
             relay = self._get_relay(_COMBINED_POLL)
             warned = False
 
-            def begin_combined(notify):
+            message = can.Message(
+                arbitration_id=self._id, data=_ZERO_CURRENT_REFERENCE, is_extended_id=False
+            )
+
+            def begin_combined(notify, deadline=None):
                 nonlocal warned
                 received = self._packed_received_at
                 if (
@@ -536,22 +541,25 @@ class A7Motor:
                         warned = True
                 else:
                     warned = False
-                if slots is not None and slots.covers_query(self):
+                if deadline is None:
+                    return self._begin_poll(relay, _COMBINED_POLL, combined_interval_s, notify)
+                last_control = self._control_reply_received_at
+                if (
+                    not slots.scheduled(self)
+                    and last_control is not None
+                    and time.monotonic() - last_control < combined_interval_s
+                ):
                     return None
-                if slots is not None and slots.scheduled(self):
-                    # The phased position frame only covers its own axis slot.
-                    return self._begin_poll(
-                        relay,
-                        _COMBINED_POLL,
-                        combined_interval_s,
-                        notify,
-                        reuse_control=False,
-                    )
-                return self._begin_poll(
-                    relay, _COMBINED_POLL, combined_interval_s, notify
+                # The RX decoder accepts a valid combined reply independently
+                # of a relay. A lost reply cannot consume the next axis slot.
+                return self._dispatcher._submit_target_frames(
+                    (message,), deadline_at_s=deadline
                 )
 
-            task = PeriodicTask(combined_interval_s, begin_combined)
+            task = (
+                slots.query_task(self, begin_combined) if slots is not None
+                else PeriodicTask(combined_interval_s, begin_combined)
+            )
             self._probe_current_feedback()
             tasks.append(task)
         self._stop_event.clear()
@@ -567,12 +575,8 @@ class A7Motor:
         }
         joint_index = self._id % 10 - 1
         joint_phase = joint_index / 21.0 if 0 <= joint_index < 7 else 0.0
-        if combined_interval_s is not None:
-            tasks[0].next_due = (
-                slots.phase_for(self)
-                if slots is not None
-                else epoch + combined_interval_s * (3.0 * joint_phase)
-            )
+        if combined_interval_s is not None and slots is None:
+            tasks[0].next_due = epoch + combined_interval_s * (3.0 * joint_phase)
         for sensor_type, interval_s in intervals.items():
             if combined_interval_s is not None and sensor_type in phases:
                 continue
@@ -601,10 +605,7 @@ class A7Motor:
         # A real control reply supplies all three measurements. Reuse it for
         # one feedback period, then read sensors without resending a target.
         if reuse_control and cmd in (
-            SensorType.POSITION,
-            SensorType.VELOCITY,
-            SensorType.TORQUE,
-            _COMBINED_POLL,
+            SensorType.POSITION, SensorType.VELOCITY, SensorType.TORQUE, _COMBINED_POLL
         ):
             received = self._control_reply_received_at
             if received is not None and time.monotonic() - received < interval_s:
