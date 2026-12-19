@@ -143,12 +143,18 @@ def test_sdk_control_and_query_frames_match_slot_budget(
         feedback_slots, "time", SimpleNamespace(monotonic=lambda: clock.now)
     )
     arm, bus, scheduler = arm_factory(cls)
+    if cls is A7lite:
+        arm._control_modes = [ControlMode.PP] * 7
+        bus.enabled = True
     arm.start_polling(PollingPlan(joint_state_hz=feedback_hz))
     slots = bus._feedback_slots
     for motor in arm._motors:
         motor._enabled = True
+    if cls is H75:
+        # This test budgets commands after the drive and brake transitions.
+        for motor in arm._motors[:2]:
+            motor._brake_release_started_at = time.monotonic()
     if cls is A7lite:
-        bus.enabled = True
         bus.control_replies = {motor._id for motor in arm._motors}
     positions = [bytes(m._prepare_angle(0.1).message.data) for m in arm._motors]
     rounds = feedback_hz // 100

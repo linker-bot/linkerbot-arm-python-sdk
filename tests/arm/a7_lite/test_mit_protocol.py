@@ -216,6 +216,8 @@ class TestStreamJointTargetsBatchValidate:
         arm._motors = motors
         arm._control_modes = list(modes)
         arm._motion_timer = MotionTimer()
+        for motor in motors:
+            motor._enabled = True
         return arm, dispatcher
 
     def test_invalid_later_mit_sends_nothing_mixed_pp(self) -> None:

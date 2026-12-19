@@ -27,6 +27,11 @@ from linkerbot_arm.arm.common.model import (
     VelocityState,
 )
 from linkerbot_arm.comm import CANMessageDispatcher
+from linkerbot_arm.enable_state import (
+    JointEnableState,
+    _enable_wait_lock,
+    _MotorEnableFeedback,
+)
 from linkerbot_arm.exceptions import StateError, TimeoutError
 from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.periodic import PeriodicTask, scheduler_for
@@ -71,7 +76,7 @@ _CONTROL_MODE_MAP = {
 }
 
 
-class A7Motor:
+class A7Motor(_MotorEnableFeedback):
     def __init__(self, id: int, dispatcher: CANMessageDispatcher) -> None:
         self._feedback = JointFeedback()
         self._snapshot_received = None
@@ -83,6 +88,8 @@ class A7Motor:
         self._adaptive_hold_ready = False
         self._position_hold_mode = False
         self._id = id
+        self._enable_query_lock = threading.Lock()
+        self._init_enable_feedback()
         self._dispatcher = dispatcher
         # Serialize lifecycle sends through their cache update. Receipt waiters
         # can wake in any order even though physical frames use one FIFO.
@@ -95,7 +102,7 @@ class A7Motor:
         self._temperature: TemperatureState
 
         # Control state (read at init, updated on set)
-        self._enabled: bool
+        self._enabled: bool | None
         self._control_angle: AngleState
         self._control_velocity: VelocityState
         self._control_acceleration: AccelerationState
@@ -143,6 +150,8 @@ class A7Motor:
 
     @property
     def enabled(self) -> bool:
+        if self._enabled is None:
+            raise StateError(f"Motor {self._id} enable state is unknown")
         return self._enabled
 
     @property
@@ -268,6 +277,12 @@ class A7Motor:
                         self._torque = TorqueState(torque=value, timestamp=now)
             if not finite:
                 return
+        if cmd == InternalSensorType.ENABLED:
+            self._publish_enable_feedback(JointEnableState(
+                self._id, bool(msg.data[1]) if msg.data[1] in (0, 1) else None,
+                feedback_received_at(),
+                error=None if msg.data[1] in (0, 1) else "Invalid enable state",
+            ))
         with self._read_relays_lock:
             relay = self._read_relays.get(cmd)
         if relay is not None:
@@ -297,6 +312,17 @@ class A7Motor:
         self._send_checked(bytes([0x07, mode_byte]))
         self._position_hold_mode = mode == ControlMode.PP
 
+    def _query_enable_state(self, timeout_s: float = 1.0) -> JointEnableState:
+        with _enable_wait_lock(self._enable_query_lock):
+            after = time.monotonic()
+            value = self._read_register(InternalSensorType.ENABLED, timeout_s)[0]
+            if value not in (0, 1):
+                raise StateError(f"Motor {self._id} returned invalid enable state {value}")
+            sample = self._enable_feedback
+            if sample is None or sample.received_at < after:
+                raise StateError(f"Motor {self._id} has no fresh enable feedback")
+            return sample
+
     def enable(self) -> None:
         with self._lifecycle_lock:
             lock = (
@@ -306,7 +332,8 @@ class A7Motor:
             )
             with lock:
                 self._adaptive_hold_ready = False
-            self._send_checked(bytes([0x2A, 0x01]))
+            with self._enable_command(True):
+                self._send_checked(bytes([0x2A, 0x01]))
             with lock:
                 self._enabled = True
                 self._adaptive_hold_ready = self._position_hold_mode
@@ -322,7 +349,8 @@ class A7Motor:
                 # Pause admission before waiting for the FIFO stop frame. A
                 # failed/late stop must not resume background target sends.
                 self._adaptive_hold_ready = False
-            self._send_checked(bytes([0x2A, 0x00]))
+            with self._enable_command(False):
+                self._send_checked(bytes([0x2A, 0x00]))
             self._enabled = False
 
     def calibrate_zero(self) -> None:

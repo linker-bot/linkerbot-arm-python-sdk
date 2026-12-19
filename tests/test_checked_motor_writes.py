@@ -115,7 +115,19 @@ def test_physical_write_failure_raises_and_preserves_cache(
     if kind is MotorV2 and method == "enable":
         # Public caches stay unchanged, but unsafe idle holds stay paused.
         original["_heartbeat_ready"] = False
-    assert motor.__dict__ == original
+    actual = motor.__dict__.copy()
+    if method in ("enable", "disable", "reset_error"):
+        # An attempted write invalidates status without optimistic command
+        # commits. A failed enable may still leave its delivery uncertain.
+        assert actual["_enable_feedback"] is None
+        assert actual["_enable_changing"] is False
+        if actual["_enable_since"] != original["_enable_since"]:
+            assert actual["_enable_since"] > original["_enable_since"]
+            actual["_enable_since"] = original["_enable_since"]
+        if method == "enable":
+            assert actual.pop("_enable_pending")
+            original.pop("_enable_pending")
+    assert actual == original
     # A single rejected frame must be reported even before the fatal threshold.
     assert adapter._tx.get_health().running
 

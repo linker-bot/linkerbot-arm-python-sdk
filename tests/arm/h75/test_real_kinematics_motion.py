@@ -20,6 +20,7 @@ def model_arm(arm, request):
         motor._angle = AngleState(angle=value, timestamp=1)
         motor._control_angle = motor._angle
     arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
     return arm, start
 
 

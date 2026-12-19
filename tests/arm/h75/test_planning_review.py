@@ -42,6 +42,7 @@ def test_movel_waits_for_real_batch_delivery_and_checks_runtime_profile(
 ):
     robot, clock, samples, advance = rig
     if mode == ControlMode.PP:
+        robot.disable()
         configure(robot)
         robot.set_velocities([0.12] * 7)
         robot.set_accelerations([0.3] * 7)
@@ -109,8 +110,7 @@ def test_movel_validates_start_before_fk(arm):
 def test_external_writer_cannot_override_movel_but_stop_still_can(
     arm, monkeypatch, mode
 ):
-    configure(arm)
-    arm.set_control_mode(mode)
+    configure(arm, mode)
     entered, release = threading.Event(), threading.Event()
     wait = arm._motion_timer._wait_cancelled
 

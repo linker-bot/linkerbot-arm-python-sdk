@@ -7,24 +7,26 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import can
 import pytest
 from linkerbot_transport import SendOutcome
 
-from linkerbot_arm import A7, A7lite, ControlMode, H75, P7
+from linkerbot_arm import A7, H75, P7, A7lite, ControlMode
 from linkerbot_arm._transport import feedback_slots
 from linkerbot_arm._transport.can import ManagedCANDispatcher
 from linkerbot_arm._transport.targets import start_feedback_slots
 from linkerbot_arm.comm.can import CANMessageDispatcher
-from tests.arm.h75.test_h75 import arm as h75_arm
+from tests.arm.h75.test_h75 import arm as arm
 from tests.test_motion_batches import QueuedDispatcher, make_arm
 
 
 @pytest.mark.parametrize("model", [A7, A7lite, H75, P7])
 @pytest.mark.parametrize("feedback_hz", [0, 50, 400])
-def test_only_latest_unstarted_group_is_sent(model, feedback_hz, h75_arm, monkeypatch):
+def test_only_latest_unstarted_group_is_sent(model, feedback_hz, arm, monkeypatch):
     dispatcher = QueuedDispatcher()
-    arm = h75_arm if model is H75 else make_arm(model, dispatcher)
+    if model is H75:
+        arm.enable()  # Complete the lifecycle on the synchronous fake first.
+    else:
+        arm = make_arm(model, dispatcher)
     arm._can_dispatcher = dispatcher
     arm._control_mode = ControlMode.PP
     for motor in arm._motors:

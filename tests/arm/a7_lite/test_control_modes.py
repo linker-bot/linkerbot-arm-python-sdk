@@ -9,7 +9,6 @@ import pytest
 
 from linkerbot_arm import A7lite, ControlMode, StateError, TimeoutError, ValidationError
 from linkerbot_arm.arm.a7_lite.motor import A7liteMotor
-from linkerbot_arm.exceptions import _EnableRollbackUnconfirmed
 from linkerbot_arm.motion_timer import MotionTimer
 
 
@@ -63,6 +62,12 @@ def device():
 
 def messages(dispatcher):
     return [call.args[0] for call in dispatcher.send.call_args_list]
+
+
+def enable_in_modes(arm, dispatcher, modes):
+    arm.set_control_modes(modes)
+    arm.enable()
+    dispatcher.send.reset_mock()
 
 
 @pytest.mark.parametrize(
@@ -132,8 +137,6 @@ def test_enable_defaults_to_pp_or_preserves_selected_mode(device, mode):
 def test_active_mode_change_and_fault_clear_send_no_writes(device):
     arm, dispatcher = device
     dispatcher.states[67] = 2
-    with pytest.raises(StateError, match="partially enabled"):
-        arm.enable()
     with pytest.raises(StateError, match="before changing"):
         arm.set_control_mode(ControlMode.CSP)
     with pytest.raises(StateError, match="before reset_error"):
@@ -156,25 +159,22 @@ def test_explicit_clear_while_stopped_and_missing_state(device):
     assert [(m.arbitration_id >> 24, bytes(m.data)) for m in writes(dispatcher)] == [(4, b"\x01" + bytes(7))] * 7
 
 
-@pytest.mark.parametrize("stop_failed", [False, True])
-def test_enable_timeout_rolls_back_only_attempted_motors(device, stop_failed):
+def test_enable_timeout_warns_and_continues_other_motors(device, caplog):
     arm, dispatcher = device
     dispatcher.drop_running.add(62)
-    if stop_failed:
-        dispatcher.refuse_stop.add(62)
-    error = _EnableRollbackUnconfirmed if stop_failed else TimeoutError
-    with pytest.raises(error, match="Motor 62 drive state"):
-        arm.enable()
-    assert [(m.arbitration_id >> 24, m.arbitration_id & 0xff) for m in writes(dispatcher)] == [(3, 61), (3, 62), (4, 61), (4, 62)]
-    if stop_failed:
-        dispatcher.reset_mock()
-        with pytest.raises(_EnableRollbackUnconfirmed, match="call disable"):
-            arm.enable()
-        assert not messages(dispatcher)
-        assert arm._motion_timer._halted
-        dispatcher.refuse_stop.clear()
-        arm.disable()
-        assert not arm._enable_rollback_pending and arm._motion_timer._halted
+    assert arm.enable() is None
+    assert [(m.arbitration_id >> 24, m.arbitration_id & 0xff) for m in writes(dispatcher)] == [(3, mid) for mid in range(61, 68)]
+    assert "motor 62" in caplog.text
+    assert arm._motors[1]._enabled is None
+    assert all(m._enabled for m in arm._motors[2:])
+    assert not arm._motion_timer._halted
+
+
+def test_partial_enable_preserves_running_motor_and_enables_remaining(device):
+    arm, dispatcher = device
+    dispatcher.states[67] = 2
+    arm.enable()
+    assert [(m.arbitration_id >> 24, m.arbitration_id & 0xff) for m in writes(dispatcher)] == [(3, mid) for mid in range(61, 67)]
 
 
 @pytest.mark.parametrize(
@@ -221,7 +221,7 @@ def test_invalid_last_csp_speed_sends_no_partial_command(device, bad):
 )
 def test_invalid_last_mit_joint_sends_no_partial_command(device, field, bad):
     arm, dispatcher = device
-    arm._control_modes = [ControlMode.MIT] * 7
+    enable_in_modes(arm, dispatcher, [ControlMode.MIT] * 7)
     values = {
         "positions": [0.0] * 7,
         "velocities": [0.0] * 7,
@@ -237,7 +237,7 @@ def test_invalid_last_mit_joint_sends_no_partial_command(device, field, bad):
 
 def test_csp_stream_and_speed_limit_use_separate_registers(device):
     arm, dispatcher = device
-    arm._control_modes = [ControlMode.CSP] * 7
+    enable_in_modes(arm, dispatcher, [ControlMode.CSP] * 7)
     arm.set_limit_spds([2.0] * 7)
     arm.set_csp_angles([0.25] * 7)
     assert arm.get_limit_spds() == [2.0] * 7
@@ -249,7 +249,7 @@ def test_csp_stream_and_speed_limit_use_separate_registers(device):
 
 def test_mixed_stream_enforces_joint_limits_before_any_send(device):
     arm, dispatcher = device
-    arm._control_modes = [ControlMode.MIT, ControlMode.CSP] + [ControlMode.PP] * 5
+    enable_in_modes(arm, dispatcher, [ControlMode.MIT, ControlMode.CSP] + [ControlMode.PP] * 5)
     with pytest.raises(ValidationError):
         arm.stream_joint_targets([0.0] * 6 + [1.1])
     dispatcher.send.assert_not_called()
@@ -259,9 +259,10 @@ def test_mixed_stream_enforces_joint_limits_before_any_send(device):
 @pytest.mark.parametrize("method", ["stream_joint_targets", "set_csp_angles"])
 def test_invalid_float32_target_never_partially_sends(device, bad, method):
     arm, dispatcher = device
-    arm._control_modes = [ControlMode.CSP] * 7
+    modes = [ControlMode.CSP] * 7
     if method == "stream_joint_targets":
-        arm._control_modes[0] = ControlMode.MIT
+        modes[0] = ControlMode.MIT
+    enable_in_modes(arm, dispatcher, modes)
     with pytest.raises(ValidationError):
         getattr(arm, method)([0.0] * 6 + [bad], check_limits=False)
     dispatcher.send.assert_not_called()

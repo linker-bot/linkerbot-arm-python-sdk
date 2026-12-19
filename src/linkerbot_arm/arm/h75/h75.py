@@ -3,7 +3,6 @@ import functools
 import logging
 import math
 import threading
-import time
 import warnings
 from dataclasses import asdict
 from typing import Literal
@@ -46,8 +45,15 @@ from linkerbot_arm.arm.h75.consts import (
     NUM_JOINTS,
 )
 from linkerbot_arm.comm import CanInterface, CANMessageDispatcher
+from linkerbot_arm.enable_state import (
+    _confirm_enable,
+    _enable_sleep,
+    _EnableInterrupted,
+    _warn_enable,
+)
 from linkerbot_arm.exceptions import (
     StateError,
+    TimeoutError,
     ValidationError,
     _EnableRollbackUnconfirmed,
 )
@@ -128,6 +134,7 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 "h75", side, tcp_offset=tcp_offset, world_frame=world_frame
             )
             self._control_mode: ControlMode | None = None
+            self._verified_control_modes = [None] * NUM_JOINTS
             self._motion_timer = MotionTimer()
             # Standalone motors use their own lock. Within an arm, share the
             # admission lock so low-level writes and whole-arm snapshots agree.
@@ -222,7 +229,33 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     def _require_point_mode(self) -> None:
         self._require_connection()
         if self._control_mode not in (ControlMode.PP, ControlMode.CSP):
-            raise StateError("Select an H75 control mode before motion")
+            raise StateError("H75 control mode is unknown; select a mode before motion")
+        self._require_brake_release_sent()
+        self._require_joints_ready()
+
+    def _joint_motion_block(self, i, *, position=True):
+        reason = super()._joint_motion_block(i, position=position)
+        if reason is None and i in BRAKE_JOINT_INDICES and not self._motors[i]._brake_release_sent:
+            return "brake_release_pending"
+        return reason
+
+    def _require_brake_release_sent(self) -> None:
+        pending = [
+            f"J{i + 1}"
+            for i in BRAKE_JOINT_INDICES
+            if self._motors[i]._enabled is not True
+            or not self._motors[i]._brake_release_sent
+        ]
+        if pending:
+            raise StateError(
+                f"H75 {', '.join(pending)}: drive enable or brake release send is "
+                "unconfirmed; call enable() before motion"
+            )
+
+    def _release_motion_targets(self, *, require_hold=False):
+        if require_hold:  # resume(), after the common feedback and drive checks
+            self._require_brake_release_sent()
+        super()._release_motion_targets(require_hold=require_hold)
 
     def _require_pp(self) -> None:
         self._require_point_mode()
@@ -247,32 +280,66 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     def _write_control_mode_while_disabled(self, mode, enabled):
         if self.is_moving() or any(enabled):
             raise StateError("Disable H75 before changing control mode")
-        self._control_mode = None  # a partial write must never look complete
-        for motor in self._motors:
-            motor.set_control_mode(mode)
+        self._control_mode = None
+        for i in range(len(self._motors)):
+            self._write_axis_mode(i, mode)
         self._control_mode = mode
 
+    def _read_axis_mode(self, i, *, allow_timeout=False):
+        motor = self._motors[i]
+        try:
+            mode = motor._read_control_mode()
+        except TimeoutError as error:
+            self._verified_control_modes[i] = None
+            if not allow_timeout:
+                raise
+            _warn_enable(motor, error)
+            return None
+        except StateError:
+            self._verified_control_modes[i] = None
+            raise
+        self._verified_control_modes[i] = mode
+        return mode
+
+    def _write_axis_mode(self, i, mode, *, allow_timeout=False):
+        self._verified_control_modes[i] = None
+        motor = self._motors[i]
+        motor.set_control_mode(mode)
+        actual = self._read_axis_mode(i, allow_timeout=allow_timeout)
+        if actual is not None and actual != mode:
+            raise StateError(f"Motor {motor._id} did not confirm control mode {mode.name}")
+        return actual is not None
+
     def enable(self) -> None:
-        """Enable from a confirmed disabled state; repeated enable is read-only."""
+        """Enable each drive; unconfirmed feedback warns without group rollback."""
         self._enable_checked()
 
     def _enable_checked(self) -> bool:
-        with self._motion_timer._lock:
+        with self._enable_scope():
             self._require_connection()
             if getattr(self, "_enable_rollback_pending", False):
                 raise _EnableRollbackUnconfirmed("H75 enable rollback is unconfirmed; call disable before enabling")
-            enabled = self._read_drive_states()
-            if all(enabled):
-                modes = [motor._read_control_mode() for motor in self._motors]
-                if len(set(modes)) != 1:
+            enabled = []
+            for motor in self._motors:
+                try:
+                    enabled.append(motor._read_enabled())
+                except (TimeoutError, StateError):
+                    # Unknown is not disabled: do not rewrite its mode below.
+                    enabled.append(None)
+            if all(state is True for state in enabled):
+                modes = [
+                    self._read_axis_mode(i, allow_timeout=True) for i in range(len(self._motors))
+                ]
+                known = {mode for mode in modes if mode is not None}
+                if len(known) > 1:
                     self._control_mode = None
                     raise StateError("H75 drives report different modes; disable before configuring")
                 self._require_connection()
-                self._control_mode = modes[0]
-                return False
-            if any(enabled):
-                ids = [m._id for m, active in zip(self._motors, enabled) if active]
-                raise StateError(f"H75 is partially enabled (motor IDs {ids}); disable before enabling")
+                if known:
+                    self._control_mode = known.pop()
+                return self._release_pending_brakes(
+                    {i for i, mode in enumerate(modes) if mode is not None}, enabled
+                )
             if self.is_moving():
                 raise StateError("Cannot enable H75 during motion")
             # Invalidate a resume that is verifying drive state outside the lock.
@@ -280,23 +347,48 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             mode = self._control_mode or ControlMode.PP
             attempted = []
             try:
-                self.reset_error()
-                self._write_control_mode_while_disabled(mode, enabled)
+                # Preserve already active joints. Only known-disabled drives
+                # may be reconfigured; unknown drives must confirm the mode.
+                ready = set()
+                disabled = []
+                for i, (motor, state) in enumerate(zip(self._motors, enabled)):
+                    if state is False:
+                        disabled.append(i)
+                        continue
+                    actual_mode = self._read_axis_mode(i, allow_timeout=True)
+                    if actual_mode is None:
+                        continue
+                    if actual_mode != mode:
+                        raise StateError(f"Motor {motor._id}: disable before changing control mode")
+                    ready.add(i)
+                for i in disabled:
+                    self._motors[i].reset_error()
+                for i in disabled:
+                    if self._write_axis_mode(i, mode, allow_timeout=True):
+                        ready.add(i)
+                self._control_mode = mode
                 if (
                     getattr(self._motion_timer, "_halted", False)
                     or self._has_cancelled_motion_target()
                 ):
                     # Replace the old drive reference before enabling again.
                     # Explicit enable still leaves any software stop latched.
-                    self._hold_measured_position()
+                    ready = set(self._seed_enable_positions(sorted(ready)))
+                confirmed = set()
                 for i, motor in enumerate(self._motors):
-                    # An enable can reach the drive even if its status read times out.
+                    if i not in ready:
+                        continue
+                    if enabled[i] is True:
+                        confirmed.add(i)
+                        continue
                     attempted.append(i)
-                    motor.enable()
-                for i in BRAKE_JOINT_INDICES:
-                    self._motors[i].release_brake()
-                time.sleep(0.1)
+                    motor._request_enable()
+                    if _confirm_enable(motor):
+                        confirmed.add(i)
+                self._release_pending_brakes(confirmed, enabled)
                 self._require_connection()
+            except _EnableInterrupted:
+                raise
             except BaseException as error:
                 self._control_mode = None
                 failures = self._disable_joints(attempted)
@@ -310,6 +402,49 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     ) from error
                 raise
             return True
+
+    def _release_pending_brakes(self, confirmed, enabled_at_entry) -> bool:
+        pending = [
+            i
+            for i in BRAKE_JOINT_INDICES
+            if i in confirmed and not self._motors[i]._brake_release_sent
+        ]
+        if not pending:
+            return False
+        if self.is_moving():
+            raise StateError("Cannot release H75 brakes during motion")
+        released = False
+        for i in pending:
+            motor = self._motors[i]
+            if enabled_at_entry[i] is not False:
+                # Recovery can find an active drive with an old position target
+                # behind a still-closed brake. Replace only that drive's target.
+                try:
+                    motor._read_register(SensorType.POSITION)
+                    angle = motor._fresh_position(
+                        max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=False
+                    )
+                except (TimeoutError, StateError) as error:
+                    logger.warning(
+                        "%s brake release deferred; holding position unavailable: %s",
+                        describe_motor(motor._id), error,
+                    )
+                    continue
+                target = motor._prepare_angle(angle)
+                motor._send_checked(target.message.data)
+                target.commit()
+                if not _confirm_enable(motor):
+                    continue
+            feedback = motor._enable_feedback
+            if feedback is None or feedback.enabled is not True:
+                _warn_enable(motor, "drive enable was not confirmed before brake release")
+                continue
+            motor.release_brake()
+            released = True
+        if released:
+            _enable_sleep(0.1)
+        self._require_connection()
+        return released
 
     def _disable_joints(self, indices):
         errors = []
@@ -351,26 +486,17 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
 
     def emergency_stop(self) -> None:
         """Cancel motion and request a hold using fresh measured positions."""
-        with self._motion_timer._lock:
-            self._pause_motion_targets()
-            if any(motor._enabled for motor in self._motors):
-                self._hold_measured_position(allow_closing=True)
-
-    def _hold_measured_position(self, *, complete=False, allow_closing=False):
-        self._require_connection(allow_closing=allow_closing)
-        try:
-            angles = [
-                motor._fresh_position(
-                    max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=complete
-                )
-                for motor in self._motors
-            ]
-        except StateError as error:
-            raise StateError(f"{error}; position hold unconfirmed") from error
-        with self._holding_targets():
-            self._submit_angles(
-                angles, check_limits=False, hold=True, allow_closing=allow_closing
+        with self._software_stop():
+            self._hold_possible_joints(
+                lambda i, motor, mode: motor.set_angle(motor._fresh_position(
+                    max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=False
+                ))
             )
+
+    def _prepare_position_hold(self, i, motor):
+        return motor._prepare_angle(motor._fresh_position(
+            max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=False
+        ))
 
     def set_angles(self, angles: list[float]) -> None:
         """Stream a seven-joint PP/CSP target; replace any unstarted target."""
@@ -391,26 +517,14 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._submit_angles(angles, check_limits=check_limits)
 
     def _submit_angles(
-        self,
-        angles,
-        *,
-        check_limits=True,
-        hold=False,
-        allow_closing=False,
-        use_feedback_slot=False,
+        self, angles, *, check_limits=True, use_feedback_slot=False,
     ):
-        """Submit under the motion lock; only an explicit hold bypasses the stop."""
-        self._require_connection(allow_closing=allow_closing)
-        if not hold:
-            self._motion_timer._require_admission()
-        if self._control_mode is None:
-            raise StateError(
-                "H75 control mode is unknown; select a mode before sending targets"
-            )
+        """Submit an admitted, complete position target under the motion lock."""
+        self._motion_timer._require_admission()
+        self._require_point_mode()
         validate_target(self, angles, check_limits=check_limits)
         submit_targets(
             (m._prepare_angle(a) for m, a in zip(self._motors, angles)),
-            enforce_age=not hold,
             use_feedback_slot=use_feedback_slot,
             latest=use_feedback_slot,
         )
@@ -679,15 +793,9 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             if pose is not None and not all(math.isfinite(v) for v in pose.to_list()):
                 raise ValidationError(f"{name} components must be finite")
 
-        self._require_connection()
-        if self._control_mode is None:
-            raise StateError("Select an H75 control mode before motion")
-        with self._motion_timer._stream_scope(guard=self._require_connection) as active:
+        with self._motion_timer._stream_scope(guard=self._require_point_mode) as active:
             if not active:
                 return
-            self._require_connection()
-            if self._control_mode is None:
-                raise StateError("Select an H75 control mode before motion")
             self._last_move_l_plan = None
             supplied = any(
                 v is not None

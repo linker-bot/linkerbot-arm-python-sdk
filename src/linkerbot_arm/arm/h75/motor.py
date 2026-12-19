@@ -47,6 +47,12 @@ from linkerbot_arm.arm.h75.iq24 import (
     profile_velocity_iq_to_joint_rad_s,
 )
 from linkerbot_arm.comm import CANMessageDispatcher
+from linkerbot_arm.enable_state import (
+    JointEnableState,
+    _check_enable,
+    _enable_wait_lock,
+    _MotorEnableFeedback,
+)
 from linkerbot_arm.exceptions import StateError, TimeoutError, ValidationError
 from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.periodic import PeriodicTask, scheduler_for
@@ -105,7 +111,7 @@ _CONTROL_MODE_MAP = {
 }
 
 
-class H75Motor:
+class H75Motor(_MotorEnableFeedback):
     def __init__(
         self,
         id: int,
@@ -120,6 +126,8 @@ class H75Motor:
             gear_ratio, rpm_full_scale, current_full_scale_a, profile_velocity_scale
         )
         self._id = id
+        self._enable_query_lock = threading.Lock()
+        self._init_enable_feedback()
         self._dispatcher = dispatcher
         self._gear_ratio = gear_ratio
         self._rpm_full_scale = rpm_full_scale
@@ -132,6 +140,8 @@ class H75Motor:
         self._temperature: TemperatureState
 
         self._enabled: bool | None = None
+        self._brake_release_started_at: float | None = None
+        self._last_disabled_at = -math.inf
         self._control_angle: AngleState
         self._control_velocity: VelocityState | None = None
         self._control_deceleration: AccelerationState | None = None
@@ -235,6 +245,7 @@ class H75Motor:
         self._dispatcher.send(msg)
 
     def _send_checked(self, data: bytes, timeout_s: float = 1.0) -> None:
+        _check_enable()
         sender = getattr(self._dispatcher, "_send_checked", None)
         if sender is None:
             raise StateError(
@@ -258,6 +269,7 @@ class H75Motor:
         self._enabled = None
         enabled = self._query_enabled(timeout_s)
         self._enabled = enabled
+        self._enable_pending = False
         return enabled
 
     def _read_control_mode(self, timeout_s: float = 1.0) -> ControlMode:
@@ -295,6 +307,17 @@ class H75Motor:
             and len(msg.data) < 5
         ):
             return
+        if cmd == InternalSensorType.ENABLED:
+            received = feedback_received_at()
+            if msg.data[1] == 0:
+                # A status read may observe a drive disabled outside this SDK.
+                # Don't acquire the motion lock from the CAN receive thread.
+                self._last_disabled_at = max(self._last_disabled_at, received)
+            self._publish_enable_feedback(JointEnableState(
+                self._id, bool(msg.data[1]) if msg.data[1] in (0, 1) else None,
+                received,
+                error=None if msg.data[1] in (0, 1) else "Invalid enable state",
+            ))
         with self._relays_lock:
             relay = self._read_relays.get(cmd)
         if relay is not None:
@@ -410,25 +433,58 @@ class H75Motor:
         mode_byte = _CONTROL_MODE_MAP[mode]
         self._send_checked(bytes([0x07, int(mode_byte)]))
 
+    def _query_enable_state(self, timeout_s: float = 1.0) -> JointEnableState:
+        with _enable_wait_lock(self._enable_query_lock):
+            after = time.monotonic()
+            value = self._read_register(InternalSensorType.ENABLED, timeout_s)[0]
+            if value not in (0, 1):
+                raise StateError(f"Motor {self._id} returned invalid enable state {value}")
+            sample = self._enable_feedback
+            if sample is None or sample.received_at < after:
+                raise StateError(f"Motor {self._id} has no fresh enable feedback")
+            return sample
+
+    def _request_enable(self) -> None:
+        with self._parameter_lock:
+            self._enabled = None
+            self._brake_release_started_at = None
+            with self._enable_command(True):
+                self._send_checked(bytes([0x2A, 0x01]))
+
     def enable(self) -> None:
-        self._enabled = None
-        self._send_checked(bytes([0x2A, 0x01]))
+        self._request_enable()
         if not self._read_enabled():
             raise StateError(f"{describe_motor(self._id)} did not confirm enable")
 
     def disable(self) -> None:
-        self._enabled = None
-        self._send_checked(bytes([0x2A, 0x00]))
-        if self._read_enabled():
-            raise StateError(f"{describe_motor(self._id)} did not confirm disable")
+        with self._parameter_lock:
+            self._enabled = None
+            self._brake_release_started_at = None
+            with self._enable_command(False):
+                self._send_checked(bytes([0x2A, 0x00]))
+            if self._read_enabled():
+                raise StateError(f"{describe_motor(self._id)} did not confirm disable")
+
+    @property
+    def _brake_release_sent(self) -> bool:
+        """Host send evidence only; the protocol has no brake position reply."""
+        started = self._brake_release_started_at
+        return started is not None and started > self._last_disabled_at
 
     def release_brake(self) -> None:
         """Open brake (``0xF4 01``; H75 J1–J2 only)."""
-        self._send_checked(bytes([0xF4, 0x01]))
+        with self._parameter_lock:
+            self._brake_release_started_at = None
+            started = time.monotonic()
+            self._send_checked(bytes([0xF4, 0x01]))
+            # A disabled reply received during the send supersedes this attempt.
+            self._brake_release_started_at = started
 
     def lock_brake(self) -> None:
         """Lock brake (``0xF4 00``; H75 J1–J2 only)."""
-        self._send_checked(bytes([0xF4, 0x00]))
+        with self._parameter_lock:
+            self._brake_release_started_at = None
+            self._send_checked(bytes([0xF4, 0x00]))
 
     def calibrate_zero(self) -> None:
         self._send_checked(bytes([0x87]))

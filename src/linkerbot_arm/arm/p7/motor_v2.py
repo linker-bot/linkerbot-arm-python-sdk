@@ -43,6 +43,12 @@ from linkerbot_arm.arm.common.model import (
     VelocityState,
 )
 from linkerbot_arm.comm import CANMessageDispatcher
+from linkerbot_arm.enable_state import (
+    JointEnableState,
+    _enable_sleep,
+    _enable_wait_lock,
+    _MotorEnableFeedback,
+)
 from linkerbot_arm.exceptions import StateError, TimeoutError
 from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.periodic import PeriodicTask, _RetryAfter, scheduler_for
@@ -135,7 +141,7 @@ def _dequantize(raw: int, vmin: float, vmax: float, bits: int) -> float:
     return vmin + (raw / max_raw) * (vmax - vmin)
 
 
-class MotorV2:
+class MotorV2(_MotorEnableFeedback):
     """Driver for P7 J6–J7 in V2 P-T-M control mode.
 
     Designed to be ducktype-compatible with
@@ -173,6 +179,8 @@ class MotorV2:
         self._feedback = JointFeedback()
         self._snapshot_received = None
         self._id = id
+        self._enable_query_lock = threading.Lock()
+        self._init_enable_feedback()
         self._dispatcher = dispatcher
         # Keep lifecycle completion/cache order aligned with physical FIFO,
         # without locking out target admission or the periodic worker.
@@ -187,7 +195,7 @@ class MotorV2:
 
         # Control state (cached host-side; the V2 drive does not expose its
         # own "configured" target values via standard runtime frames).
-        self._enabled: bool = False
+        self._enabled: bool | None = False
         self._pending_enables = 0
         self._heartbeat_ready = True
         self._control_angle: AngleState
@@ -243,6 +251,8 @@ class MotorV2:
 
     @property
     def enabled(self) -> bool:
+        if self._enabled is None:
+            raise StateError(f"Motor {self._id} enable state is unknown")
         return self._enabled
 
     @property
@@ -379,6 +389,9 @@ class MotorV2:
         self._torque = TorqueState(torque=torque, timestamp=now)
         self._temperature = TemperatureState(temperature=float(temp), timestamp=now)
         self._fault_code = fault
+        self._publish_enable_feedback(JointEnableState(
+            self._id, status != _STATUS_REST, received, fault,
+        ))
         # Publish one immutable frame after every component has been decoded.
         self._feedback = JointFeedback(
             angle=angle,
@@ -437,7 +450,8 @@ class MotorV2:
                 self._heartbeat_ready = False
                 previous_target = getattr(self, "_control_angle", None)
             try:
-                self._send_control(_ENTER_MOTOR_STATE)
+                with self._enable_command(True):
+                    self._send_control(_ENTER_MOTOR_STATE)
                 with lock:
                     if (
                         hasattr(self, "_angle")
@@ -457,7 +471,8 @@ class MotorV2:
 
     def disable(self) -> None:
         with self._lifecycle_lock:
-            self._send_control(_ENTER_REST_STATE)
+            with self._enable_command(False):
+                self._send_control(_ENTER_REST_STATE)
             self._enabled = False
 
     def reset_error(self) -> None:
@@ -466,7 +481,8 @@ class MotorV2:
         # do nothing for them (reading ``fault_code`` lets callers detect
         # this).
         with self._lifecycle_lock:
-            self._send_control(_ENTER_REST_STATE)
+            with self._enable_command(False):
+                self._send_control(_ENTER_REST_STATE)
 
     def calibrate_zero(self) -> None:
         self._send_control(_SET_ZERO_POSITION)
@@ -653,6 +669,19 @@ class MotorV2:
     # State polling and idle watchdog heartbeat
     # ------------------------------------------------------------------ #
 
+    def _query_enable_state(self, timeout_s: float = 1.0) -> JointEnableState:
+        with _enable_wait_lock(self._enable_query_lock):
+            after = time.monotonic()
+            self._send_control(_QUERY_MOTOR_STATE)
+            deadline = time.monotonic() + timeout_s
+            while True:
+                sample = self._enable_feedback
+                if sample is not None and sample.received_at >= after:
+                    return sample
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Motor {self._id}: enable state FA read timed out")
+                _enable_sleep(0.001)
+
     def _probe_state_query(self) -> None:
         previous = self._feedback
         self._send_control(_QUERY_MOTOR_STATE)
@@ -720,12 +749,11 @@ class MotorV2:
 
     def _heartbeat_once(self, notify):
         interval = getattr(self, "_feedback_interval", _HEARTBEAT_INTERVAL_S)
-        hold_unavailable = (
+        stopped = (
             isinstance(self._dispatcher, TargetQueueMixin)
             and self._dispatcher._motion_paused
-            and not self._dispatcher._hold_ready
         )
-        if (interval < _HEARTBEAT_INTERVAL_S or hold_unavailable) and hasattr(
+        if (interval < _HEARTBEAT_INTERVAL_S or stopped) and hasattr(
             self, "_control_angle"
         ):
             return self._poll_complete_state(interval)
@@ -767,7 +795,7 @@ class MotorV2:
         with _try_target_lock(dispatcher) as acquired:
             if not acquired:
                 return _HEARTBEAT_LOCK_RETRY if deadline is None else None
-            if self._pending_enables or not self._heartbeat_ready:
+            if self._pending_enables:
                 return
             last_control = None
             if isinstance(dispatcher, TargetQueueMixin):
@@ -791,12 +819,14 @@ class MotorV2:
                     last_control, getattr(self, "_direct_idle_hold_at", last_control)
                 )
 
-            hold_allowed = not isinstance(dispatcher, TargetQueueMixin) or (
-                not dispatcher._motion_paused or dispatcher._hold_ready
+            stopped = isinstance(dispatcher, TargetQueueMixin) and dispatcher._motion_paused
+            hold_allowed = (
+                self._id in dispatcher._held_motor_ids
+                and (self._enabled is not False or self._enable_pending)
+                if stopped else self._heartbeat_ready and self._enabled
             )
             if (
                 hold_allowed
-                and self._enabled
                 and (
                     last_control is None or now - last_control >= _HEARTBEAT_INTERVAL_S
                 )

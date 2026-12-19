@@ -19,7 +19,6 @@ from linkerbot_arm import (
     JointFeedback,
     Pose,
     StateError,
-    ValidationError,
 )
 from linkerbot_arm.arm.a7.motor import A7Motor
 from linkerbot_arm.arm.a7_lite.motor import A7liteMotor, CommType
@@ -58,6 +57,7 @@ def make_arm(kinetix_module):
         arm = cls.__new__(cls)
         arm._motion_timer = MotionTimer()
         arm._closed = False
+        arm._control_mode = ControlMode.PP
         arm._control_modes = [ControlMode.PP] * 7 if cls is A7lite else None
         dispatcher = Dispatcher() if dispatcher is None else dispatcher
         arm._can_dispatcher = dispatcher
@@ -503,7 +503,7 @@ def test_p7_stream_derivatives_remain_bounded_across_variable_periods(
 @pytest.mark.parametrize("failure", ["hold_send", "unknown", "nonfinite"])
 @pytest.mark.parametrize("fallback_failure", [False, True])
 def test_lite_failed_stop_preserves_enable_and_continues_other_joints(
-    make_arm, failure, fallback_failure, caplog
+    make_arm, failure, fallback_failure
 ):
     arm, dispatcher = make_arm(A7lite, position=0.2)
     motor = arm._motors[0]
@@ -536,18 +536,12 @@ def test_lite_failed_stop_preserves_enable_and_continues_other_joints(
     motor.disable = Mock(
         side_effect=RuntimeError("fallback failure") if fallback_failure else disable
     )
-    error_type = {
-        "hold_send": RuntimeError,
-        "unknown": StateError,
-        "nonfinite": ValidationError,
-    }[failure]
-    with pytest.raises(error_type) as raised:
+    with pytest.raises(StateError, match=r"hold unconfirmed.*J1 \(CAN ID 61\)") as raised:
         arm.emergency_stop()
     if failure == "hold_send":
-        assert raised.value is original
+        assert str(original) in str(raised.value)
     motor.disable.assert_not_called()
     assert arm._motion_timer._halted
-    assert "Software stop failed" in caplog.text
     # All six other joints still receive a measured hold.
     for mid in range(62, 68):
         assert (

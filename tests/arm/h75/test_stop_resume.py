@@ -6,7 +6,7 @@ import time
 import can
 import pytest
 
-from linkerbot_arm import ControlMode, StateError
+from linkerbot_arm import ControlMode, JointEnableState, StateError
 from linkerbot_arm._transport.reception import reception_time
 from linkerbot_arm.arm.h75.motor import SensorType
 from tests.arm.h75.test_h75 import arm as arm
@@ -78,14 +78,15 @@ def test_stop_requires_fresh_position_and_resume_requires_fresh_current(arm):
     with reception_time(time.monotonic() - 2):
         arm._motors[-1]._consume_poll(SensorType.POSITION, bytes(4))
         arm._motors[-1]._consume_poll(SensorType.CURRENT, bytes(4))
-    with pytest.raises(StateError, match="position feedback.*unconfirmed"):
+    with pytest.raises(StateError, match=r"hold unconfirmed.*J7.*position feedback"):
         arm.emergency_stop()
-    assert frames(arm) == []
+    holds = [(mid, b"\x0a" + bytes(4)) for mid in range(61, 67)]
+    assert frames(arm) == holds
     assert arm._motion_timer._halted
     arm._motors[-1]._consume_poll(SensorType.POSITION, bytes(4))
     with pytest.raises(StateError, match="fresh complete"):
         arm.resume()
-    assert frames(arm) == []
+    assert frames(arm) == holds
     assert arm._motion_timer._halted
 
     # A deployed combined reply refreshes position/velocity/current together.
@@ -130,11 +131,17 @@ def test_enable_reseeds_cancelled_pending_position(arm, monkeypatch):
             motor._enabled = True
 
         monkeypatch.setattr(motor, "disable", disabled)
-        monkeypatch.setattr(motor, "enable", enabled)
+        monkeypatch.setattr(motor, "_request_enable", enabled)
+        monkeypatch.setattr(
+            motor, "_query_enable_state",
+            lambda timeout_s, motor=motor: JointEnableState(motor._id, motor._enabled, time.monotonic()),
+        )
         monkeypatch.setattr(motor, "_read_enabled", lambda motor=motor: motor._enabled)
         monkeypatch.setattr(motor, "lock_brake", lambda: None)
         monkeypatch.setattr(motor, "release_brake", lambda: None)
         monkeypatch.setattr(motor, "set_control_mode", lambda mode: None)
+        monkeypatch.setattr(motor, "_read_control_mode", lambda: ControlMode.PP)
+        monkeypatch.setattr(motor, "reset_error", lambda: None)
     monkeypatch.setattr(arm, "reset_error", lambda: None)
 
     try:

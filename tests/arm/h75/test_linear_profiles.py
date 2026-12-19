@@ -39,8 +39,7 @@ def test_pp_points_send_one_target_per_joint_and_keep_profiles(arm, command):
 def test_whole_line_retiming_satisfies_independent_joint_braking(
     arm, monkeypatch, mode
 ):
-    configure(arm)
-    arm.set_control_mode(mode)
+    configure(arm, mode)
     arm.set_velocities([0.025] * 7)
     arm.set_accelerations([0.04] * 7)
     arm.set_decelerations([0.01] * 7)
@@ -97,6 +96,7 @@ def test_invalid_joint_limits_rejected_before_plan_or_delivery(arm, value):
 
 def test_csp_explicit_joint_limits_do_not_need_drive_cache(arm):
     arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
     arm._can_dispatcher.sent.clear()
     arm.move_l(
         Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0),

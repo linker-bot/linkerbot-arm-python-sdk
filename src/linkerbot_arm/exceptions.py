@@ -33,6 +33,10 @@ class CANError(LinkerbotError, _errors.TransportError):
     """Raised for CAN communication errors at the arm boundary."""
 
 
+class _CheckedSendTimeout(TimeoutError):
+    """A CAN write timed out, distinct from waiting for a device reply."""
+
+
 class ValidationError(LinkerbotError, _errors.ValidationError):
     """Raised when arm input validation fails."""
 

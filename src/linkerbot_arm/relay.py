@@ -6,6 +6,11 @@ import time
 from collections.abc import Callable
 from typing import Generic, TypeVar, cast
 
+from linkerbot_arm.enable_state import (
+    _ENABLE_WAIT_SLICE_S,
+    _active_enable,
+    _check_enable,
+)
 from linkerbot_arm.exceptions import TimeoutError, ValidationError
 
 T = TypeVar("T")
@@ -52,13 +57,19 @@ class DataRelay(Generic[T]):
             raise ValidationError("send must be callable")
         self._validate_timeout(timeout_s)
         deadline = time.monotonic() + timeout_s
-        if not self._request_lock.acquire(
-            timeout=min(timeout_s, threading.TIMEOUT_MAX)
-        ):
-            raise TimeoutError(
-                f"Request ownership not available within {timeout_s * 1000:.0f}ms"
-            )
+        while True:
+            _check_enable()
+            budget = max(0.0, deadline - time.monotonic())
+            if _active_enable.get() is not None:
+                budget = min(budget, _ENABLE_WAIT_SLICE_S)
+            if self._request_lock.acquire(timeout=min(budget, threading.TIMEOUT_MAX)):
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Request ownership not available within {timeout_s * 1000:.0f}ms"
+                )
         try:
+            _check_enable()
             if timeout_s > 0 and time.monotonic() >= deadline:
                 raise TimeoutError(
                     f"Request ownership not available within {timeout_s * 1000:.0f}ms"
@@ -127,12 +138,23 @@ class DataRelay(Generic[T]):
         timeout_s: float,
     ) -> T:
         event, result_holder = waiter
-        if event.wait(min(timeout_s, threading.TIMEOUT_MAX)):
-            if result_holder["data"] is _SENTINEL:
-                raise TimeoutError(f"No data received within {timeout_s * 1000:.0f}ms")
-            return cast(T, result_holder["data"])
-        self._discard_waiter(waiter)
-        raise TimeoutError(f"No data received within {timeout_s * 1000:.0f}ms")
+        deadline = time.monotonic() + timeout_s
+        try:
+            while True:
+                _check_enable()
+                budget = max(0.0, deadline - time.monotonic())
+                if _active_enable.get() is not None:
+                    budget = min(budget, _ENABLE_WAIT_SLICE_S)
+                if event.wait(min(budget, threading.TIMEOUT_MAX)):
+                    _check_enable()
+                    if result_holder["data"] is not _SENTINEL:
+                        return cast(T, result_holder["data"])
+                    break
+                if time.monotonic() >= deadline:
+                    break
+            raise TimeoutError(f"No data received within {timeout_s * 1000:.0f}ms")
+        finally:
+            self._discard_waiter(waiter)
 
     def _discard_waiter(
         self, waiter: tuple[threading.Event, dict[str, object]]

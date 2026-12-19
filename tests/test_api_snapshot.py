@@ -102,16 +102,17 @@ def test_pre_migration_api_snapshot_is_current() -> None:
             for name, signature in expected["methods"].items():
                 assert methods[name] == signature, name
             assert methods.keys() - expected["methods"].keys() == {
-                "_modes_or_pp",
                 "_all_modes_are",
                 "_any_mode_is",
                 "_configure_modes",
+                "_read_axis_run_mode",
+                "_write_axis_mode",
                 "_read_drive_states",
                 "_enable_checked",
-                "_hold_mit_joint",
+                "_prepare_mit_hold",
+                "_prepare_position_hold",
                 "_hold_position",
                 "_hold_joint",
-                "_hold_all_joints",
                 "_require_target_admission",
                 "_require_connection",
                 "_require_motion_admission",
@@ -137,6 +138,7 @@ def test_pre_migration_api_snapshot_is_current() -> None:
             additions = {
                 "A7": {"_read_feedback", "set_angles", "set_decelerations"},
                 "A7Motor": {
+                    "_query_enable_state",
                     "_consume_poll",
                     "_prepare_angle",
                     "_send_checked",
@@ -153,6 +155,7 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                     "read_version",
                 },
                 "MotorV2": {
+                    "_query_enable_state",
                     "_poll_complete_state",
                     "_start_planned_polling",
                     "_probe_state_query",

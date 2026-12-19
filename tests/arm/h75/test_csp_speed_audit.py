@@ -19,6 +19,7 @@ POSE = Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0)
 @pytest.fixture
 def rig(arm, monkeypatch):
     arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
     arm._can_dispatcher.sent.clear()
     clock = [0.0]
     samples = []
@@ -185,6 +186,7 @@ def test_pending_delivery_wait_is_cancellable_and_reports_errors(
 
 def test_external_position_writer_cannot_override_owned_csp_stream(arm, monkeypatch):
     arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
     entered, release = threading.Event(), threading.Event()
     wait = arm._motion_timer._wait_cancelled
 

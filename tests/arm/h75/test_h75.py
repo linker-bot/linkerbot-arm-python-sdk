@@ -37,6 +37,7 @@ def arm():
         motor._temperature = TemperatureState(temperature=25, timestamp=1)
         motor._control_acceleration = AccelerationState(acceleration=0.1, timestamp=1)
     obj._control_mode = None
+    obj._verified_control_modes = [None] * len(obj._motors)
     obj._motion_timer = MotionTimer()
     for motor in obj._motors:
         motor._parameter_lock = obj._motion_timer._lock
@@ -51,11 +52,13 @@ def arm():
     obj._motion_timer.cancel()
 
 
-def configure(arm):
+def configure(arm, mode=ControlMode.PP, *, enable=True):
     arm.set_velocities([0.1] * 7)
     arm.set_accelerations([0.15] * 7)
     arm.set_decelerations([0.2] * 7)
-    arm.set_control_mode(ControlMode.PP)
+    arm.set_control_mode(mode)
+    if enable:
+        arm.enable()
     arm._can_dispatcher.sent.clear()
 
 
@@ -71,11 +74,11 @@ def test_public_identity():
 
 
 def lifecycle_frames(arm):
-    return [(mid, payload) for mid, payload in frames(arm) if payload != b"\x2b"]
+    return [(mid, payload) for mid, payload in frames(arm) if payload not in (b"\x2b", b"\x55")]
 
 
 def test_enable_and_brake_order(arm, monkeypatch):
-    monkeypatch.setattr("linkerbot_arm.arm.h75.h75.time.sleep", lambda _: None)
+    monkeypatch.setattr("linkerbot_arm.arm.h75.h75._enable_sleep", lambda _: None)
     arm.enable()
     values = lifecycle_frames(arm)
     assert values[:7] == [(mid, b"\xfe") for mid in range(61, 68)]
@@ -98,7 +101,7 @@ def test_partial_enable_attempts_brakes_and_disable_preserving_error(arm, fail_a
 
     def fail(message):
         nonlocal count
-        if bytes(message.data) != b"\x2b":
+        if bytes(message.data) not in (b"\x2b", b"\x55"):
             count += 1
             if count == fail_at:
                 raise original
@@ -133,7 +136,7 @@ def test_disable_attempts_other_joints_after_a_brake_failure(arm):
 
 
 def test_mode_requires_disabled_and_partial_write_becomes_unknown(arm):
-    configure(arm)
+    configure(arm, enable=False)
     arm._can_dispatcher.enabled_by_id[61] = 1
     with pytest.raises(StateError, match="Disable"):
         arm.set_control_mode(ControlMode.CSP)
@@ -158,6 +161,7 @@ def test_mode_requires_disabled_and_partial_write_becomes_unknown(arm):
 @pytest.mark.parametrize("method", ["home", "move_j", "move_p"])
 def test_csp_point_motion_requires_configured_or_inline_limits(arm, method):
     arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
     arm._can_dispatcher.sent.clear()
     arm.inverse_kinematics = lambda *a, **k: [0.1] * 7
     args = [] if method == "home" else [[0.1] * 7]
@@ -169,7 +173,7 @@ def test_csp_point_motion_requires_configured_or_inline_limits(arm, method):
 
 
 def test_unknown_profile_rejects_point_motion_before_target(arm):
-    arm.set_control_mode(ControlMode.PP)
+    arm.enable()
     arm._can_dispatcher.sent.clear()
     with pytest.raises(StateError, match="unknown"):
         arm.move_j([0.1] * 7)
@@ -207,8 +211,7 @@ def test_snapshot_is_available_without_profiles_and_exposes_no_false_torque(arm)
 
 @pytest.mark.parametrize("mode", [ControlMode.PP, ControlMode.CSP])
 def test_linear_motion_keeps_small_acceleration_and_independent_deceleration(arm, mode):
-    configure(arm)
-    arm.set_control_mode(mode)
+    configure(arm, mode)
     arm.set_accelerations([0.0001] * 7)
     arm.set_decelerations([0.002] * 7)
     saved = (
@@ -230,6 +233,7 @@ def test_csp_linear_motion_submits_only_positions_without_profile_setup(arm, cac
         arm.set_velocities([0.05] * 7)
         arm.set_accelerations([0.1] * 7)
         assert arm.get_control_acceleration()[0] > 0.1  # Real IQ24 rounding.
+    arm.enable()
     arm._can_dispatcher.sent.clear()
     arm.move_l(Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0))
     sent = frames(arm)
@@ -243,9 +247,7 @@ def test_csp_linear_motion_submits_only_positions_without_profile_setup(arm, cac
 
 @pytest.mark.parametrize("mode", [ControlMode.PP, ControlMode.CSP])
 def test_plan_failure_changes_no_profile_or_target(arm, mode):
-    configure(arm)
-    arm.set_control_mode(mode)
-    arm._can_dispatcher.sent.clear()
+    configure(arm, mode)
 
     def fail(*a, **k):
         raise RuntimeError("IK failed")
@@ -258,11 +260,8 @@ def test_plan_failure_changes_no_profile_or_target(arm, mode):
 
 
 @pytest.mark.parametrize("mode", [ControlMode.PP, ControlMode.CSP])
-def test_cancel_linear_motion_restores_profiles_and_stops_new_targets(
-    arm, monkeypatch, mode
-):
-    configure(arm)
-    arm.set_control_mode(mode)
+def test_cancel_linear_motion_restores_profiles_and_stops_new_targets(arm, monkeypatch, mode):
+    configure(arm, mode)
     arm._kx.plan_move_l = lambda *a, **k: [
         SimpleNamespace(angles=[v] * 7) for v in (1e-7, 2e-7, 3e-7)
     ]
@@ -285,6 +284,7 @@ def test_cancel_linear_motion_restores_profiles_and_stops_new_targets(
 
 def test_csp_linear_motion_checks_entire_plan_before_any_target(arm):
     arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
     arm._can_dispatcher.sent.clear()
     arm._kx.plan_move_l = lambda *a, **k: [
         SimpleNamespace(angles=[v] * 7) for v in (0.01, 4.0)
@@ -370,7 +370,7 @@ def test_mode_changed_during_ik_is_rechecked_before_point_admission(arm, monkeyp
 
 def test_enable_does_not_report_success_after_async_bus_fault(arm, monkeypatch):
     monkeypatch.setattr(
-        "linkerbot_arm.arm.h75.h75.time.sleep", lambda _: setattr(arm, "_closed", True)
+        "linkerbot_arm.arm.h75.h75._enable_sleep", lambda _: setattr(arm, "_closed", True)
     )
     with pytest.raises(StateError, match="closed"):
         arm.enable()

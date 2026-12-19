@@ -12,6 +12,7 @@ import pytest
 from linkerbot_arm import (
     A7lite,
     ControlMode,
+    JointEnableState,
     JointFeedback,
     Pose,
     StateError,
@@ -163,7 +164,7 @@ def test_new_feedback_is_checked_before_first_csp_target(arm, method, change):
         match={
             "stale": "fresh complete",
             "moved": "does not match measured",
-            "fault": "disabled or faulted",
+            "fault": "has a fault",
         }[change],
     ):
         getattr(arm, method)(GOAL)
@@ -179,6 +180,10 @@ def test_enable_replaces_cancelled_target_before_next_csp_move(arm, monkeypatch)
         monkeypatch.setattr(motor, "_read_run_mode", lambda: 5)
         monkeypatch.setattr(motor, "enable", lambda motor=motor: setattr(motor, "_enabled", True))
         monkeypatch.setattr(motor, "_query_drive_state", lambda motor=motor: (motor._enabled, 0))
+        monkeypatch.setattr(
+            motor, "_query_enable_after_command",
+            lambda timeout_s, motor=motor: JointEnableState(motor._id, motor._enabled, time.monotonic(), 0),
+        )
 
     try:
         bus.send(can.Message(arbitration_id=51, data=b"block"))

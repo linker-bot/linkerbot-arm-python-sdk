@@ -9,6 +9,7 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 from .comm import CanInterface
+from .enable_state import ArmEnableState, JointEnableState
 from .exceptions import (
     CANError,
     LinkerbotError,
@@ -65,6 +66,8 @@ def __dir__() -> list[str]:
 
 
 __all__ = [  # noqa: RUF022 - preserve the original export order
+    "ArmEnableState",
+    "JointEnableState",
     "ArmFeedback",
     "ArmSnapshot",
     "JointFeedback",
