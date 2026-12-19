@@ -22,6 +22,14 @@ from .snapshot import ArmSnapshot
 
 if TYPE_CHECKING:  # pragma: no cover - import-time only for static checkers
     from .arm import A7, H75, P7, A7lite, ControlMode, Pose
+    from .discovery import (
+        DiscoveryCandidate,
+        DiscoveryConfig,
+        DiscoveryError,
+        DiscoveryFailure,
+        DiscoveryReport,
+        discover_arms,
+    )
 
 # Map every lazily-exported public name to (submodule, attribute).
 # Adding a new public re-export here is the only change required to surface it
@@ -32,6 +40,12 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "P7": ("linkerbot_arm.arm", "P7"),
     "A7lite": ("linkerbot_arm.arm", "A7lite"),
     "ControlMode": ("linkerbot_arm.arm", "ControlMode"),
+    "DiscoveryCandidate": ("linkerbot_arm.discovery", "DiscoveryCandidate"),
+    "DiscoveryConfig": ("linkerbot_arm.discovery", "DiscoveryConfig"),
+    "DiscoveryError": ("linkerbot_arm.discovery", "DiscoveryError"),
+    "DiscoveryFailure": ("linkerbot_arm.discovery", "DiscoveryFailure"),
+    "DiscoveryReport": ("linkerbot_arm.discovery", "DiscoveryReport"),
+    "discover_arms": ("linkerbot_arm.discovery", "discover_arms"),
     "Pose": ("linkerbot_arm.arm", "Pose"),
 }
 
@@ -67,4 +81,10 @@ __all__ = [  # noqa: RUF022 - preserve the original export order
     "Pose",
     "ControlMode",
     "CanInterface",
+    "DiscoveryCandidate",
+    "DiscoveryConfig",
+    "DiscoveryError",
+    "DiscoveryFailure",
+    "DiscoveryReport",
+    "discover_arms",
 ]
