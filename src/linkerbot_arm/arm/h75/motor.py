@@ -140,8 +140,8 @@ class H75Motor(_MotorEnableFeedback):
         self._temperature: TemperatureState
 
         self._enabled: bool | None = None
-        self._brake_release_started_at: float | None = None
-        self._last_disabled_at = -math.inf
+        self._brake_release_revision: int | None = None
+        self._disabled_revision = 0
         self._control_angle: AngleState
         self._control_velocity: VelocityState | None = None
         self._control_deceleration: AccelerationState | None = None
@@ -316,7 +316,7 @@ class H75Motor(_MotorEnableFeedback):
             if msg.data[1] == 0:
                 # A status read may observe a drive disabled outside this SDK.
                 # Don't acquire the motion lock from the CAN receive thread.
-                self._last_disabled_at = max(self._last_disabled_at, received)
+                self._disabled_revision += 1
             self._publish_enable_feedback(
                 JointEnableState(
                     self._id,
@@ -458,7 +458,7 @@ class H75Motor(_MotorEnableFeedback):
     def _request_enable(self) -> None:
         with self._parameter_lock:
             self._enabled = None
-            self._brake_release_started_at = None
+            self._brake_release_revision = None
             with self._enable_command(True):
                 self._send_checked(bytes([0x2A, 0x01]))
 
@@ -470,7 +470,7 @@ class H75Motor(_MotorEnableFeedback):
     def disable(self) -> None:
         with self._parameter_lock:
             self._enabled = None
-            self._brake_release_started_at = None
+            self._brake_release_revision = None
             with self._enable_command(False):
                 self._send_checked(bytes([0x2A, 0x00]))
             if self._read_enabled():
@@ -479,22 +479,22 @@ class H75Motor(_MotorEnableFeedback):
     @property
     def _brake_release_sent(self) -> bool:
         """Host send evidence only; the protocol has no brake position reply."""
-        started = self._brake_release_started_at
-        return started is not None and started > self._last_disabled_at
+        return self._brake_release_revision == self._disabled_revision
 
     def release_brake(self) -> None:
         """Open brake (``0xF4 01``; H75 J1–J2 only)."""
         with self._parameter_lock:
-            self._brake_release_started_at = None
-            started = time.monotonic()
+            self._brake_release_revision = None
+            revision = self._disabled_revision
             self._send_checked(bytes([0xF4, 0x01]))
-            # A disabled reply received during the send supersedes this attempt.
-            self._brake_release_started_at = started
+            # Invalidate on a disabled report during or after the send, even
+            # when both events have the same host clock timestamp.
+            self._brake_release_revision = revision
 
     def lock_brake(self) -> None:
         """Lock brake (``0xF4 00``; H75 J1–J2 only)."""
         with self._parameter_lock:
-            self._brake_release_started_at = None
+            self._brake_release_revision = None
             self._send_checked(bytes([0xF4, 0x00]))
 
     def calibrate_zero(self) -> None:
