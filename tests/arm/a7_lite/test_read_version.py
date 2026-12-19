@@ -1,4 +1,4 @@
-"""Unit tests for A7lite Lingzu ``0x1003 AppCodeVersion`` parsing (no hardware)."""
+"""Unit tests for A7 Lite ``0x1003 AppCodeVersion`` parsing (no hardware)."""
 
 from __future__ import annotations
 

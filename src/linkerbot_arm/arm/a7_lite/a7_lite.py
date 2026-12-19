@@ -182,7 +182,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     def start_polling(self, plan: PollingPlan) -> None:
         """Set the complete-state target rate, disabling unsolicited reports.
 
-        RS00 firmware must reply to repeated report-OFF (Type24) with measured
+        A7 Lite firmware must reply to repeated report-OFF (Type24) with measured
         Type2 state. Fresh control feedback can replace a query on that axis;
         without it, poll at the configured rate. No Flash writes. Queued
         batches do not accumulate and missed ticks are not sent in a burst.
@@ -499,7 +499,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     # def get_error(self) -> A7liteError: ...
 
     def reset_error(self) -> None:
-        """Clear faults only when all drives are stopped (RS00 Type4 is a stop)."""
+        """Clear faults only when all drives are stopped (A7 Lite Type4 is a stop)."""
         with self._motion_timer._lock:
             self._require_connection()
             states = self._read_drive_states()
@@ -647,7 +647,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         torques: list[float] | None = None,
         check_limits: bool = True,
     ) -> None:
-        """Stream one MIT / 运控 command to all 7 joints (RS00 comm type 1).
+        """Stream one MIT / 运控 command to all 7 joints (A7 Lite extended-frame type 1).
 
         Must be called after ``set_control_mode(ControlMode.MIT)`` and
         ``enable()``. Host should call this periodically (typically
@@ -725,7 +725,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     ) -> None:
         """Stream one cycle of targets with per-joint PP/MIT/CSP dispatch.
 
-        - ``MIT`` joints: RS00 Type1 ``set_mit(p, v, kp, kd, t_ff)``
+        - ``MIT`` joints: A7 Lite Type1 ``set_mit(p, v, kp, kd, t_ff)``
         - ``PP`` / ``CSP`` joints: register ``loc_ref`` via ``set_angle``
 
         Must be called after :meth:`set_control_modes` / :meth:`set_control_mode`
@@ -795,7 +795,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         *,
         check_limits: bool = True,
     ) -> None:
-        """Stream CSP position targets to all 7 joints (RS00 ``loc_ref`` / ``0x7016``).
+        """Stream CSP position targets to all 7 joints (``loc_ref`` / ``0x7016``).
 
         Must be called after ``set_control_mode(ControlMode.CSP)`` and
         ``enable()``. Host should call this periodically (typically
@@ -819,7 +819,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
 
     @_guard_parameters
     def set_limit_spds(self, limit_spds: list[float]) -> None:
-        """Set CSP velocity limits (RS00 ``0x7017``) for all joints, rad/s."""
+        """Set CSP velocity limits (``0x7017``) for all joints, rad/s."""
         if len(limit_spds) != len(self._motors):
             raise ValueError(f"limit_spds count must be 7, got {len(limit_spds)}")
         for i, spd in enumerate(limit_spds):

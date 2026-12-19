@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 def _lite_route(message: can.Message) -> CANRouteKey:
-    # RS00 responses carry motor ID in bits 8..15; comm type, status and
+    # A7 Lite extended-frame responses carry motor ID in bits 8..15; comm type, status and
     # destination vary. Decode them in the motor using the unchanged message.
     identifier = message.arbitration_id
     if message.is_extended_id:

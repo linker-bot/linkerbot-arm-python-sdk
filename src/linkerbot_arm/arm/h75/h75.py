@@ -76,7 +76,7 @@ def _guard_not_moving(method):
 
 
 class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
-    """Seven-joint Weiyi arm, adapted from upstream 9041b05.
+    """Seven-joint H75 arm, adapted from upstream 9041b05.
 
     PP uses the drive's S-curve position mode (0x06); CSP uses ordinary
     position mode (0x03). Only joints 1/2 have brakes. Torque is unavailable;

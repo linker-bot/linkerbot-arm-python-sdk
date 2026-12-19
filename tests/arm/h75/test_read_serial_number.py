@@ -1,4 +1,4 @@
-"""Unit tests for H75 Weiyi ``0x02`` serial-number parsing (no hardware)."""
+"""Unit tests for H75 ``0x02`` serial-number parsing (no hardware)."""
 
 from __future__ import annotations
 

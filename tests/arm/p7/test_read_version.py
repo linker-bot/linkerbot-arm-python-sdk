@@ -1,4 +1,4 @@
-"""Unit tests for MotorV2 Motorevo Firmware Version Flash read (no hardware)."""
+"""Unit tests for P7 V2 Flash firmware version read (no hardware)."""
 
 from __future__ import annotations
 

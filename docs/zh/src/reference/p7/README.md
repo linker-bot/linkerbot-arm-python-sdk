@@ -2,8 +2,8 @@
 
 P7 是一款 7 自由度机械臂。同一 CAN 总线上混合使用两种电机协议：
 
-- **关节 0–4**：`A7Motor`（V1，CMD 字节协议，驱动端梯形轨迹规划）
-- **关节 5–6**：`MotorV2`（V2 / Motorevo，打包帧协议，力位混合 P-T-M 模式；驱动端无轨迹生成器）
+- **J1–J5（索引 0–4）**：`A7Motor`（V1，CMD 字节协议，驱动端梯形轨迹规划）
+- **J6–J7（索引 5–6）**：`MotorV2`（V2，打包帧协议，力位混合 P-T-M 模式；驱动端无轨迹生成器）
 
 因此 `move_j` / `move_l` 由主机以约 100 Hz 流式下发插值路点，使两类电机同步跟踪。
 
@@ -176,7 +176,7 @@ pose = Pose(x=0.3, y=0.1, z=0.5, rx=0.0, ry=0.5, rz=0.0)
 
 1. 调用 `arm.enable()` 使能时会导致机械臂短暂失能。
 2. 设置零位需要机械臂处于**失能**状态。
-3. 第 6–7 关节（V2，索引 5–6）在构造时会确保处于 P-T-M 力位混合模式；不要在运行中手动改写其 Flash 控制模式。
+3. J6–J7（V2，索引 5–6）在构造时会确保处于 P-T-M 力位混合模式；不要在运行中手动改写其 Flash 控制模式。
 4. `close()` 负责释放通信资源，不自动调用 `disable()`；退出前按需要显式停止或失能。
 5. 索引 `0–6` 对应实物第 `1–7` 关节。角度限位来自内置 URDF，不代表碰撞检查。
 
@@ -184,8 +184,8 @@ pose = Pose(x=0.3, y=0.1, z=0.5, rx=0.0, ry=0.5, rz=0.0)
 
 当前 SDK 对外仅支持 `ControlMode.PP`（Profile Position）；`enable()` 自动设置。SDK 未开放 CSP。
 
-- 第 1–5 关节（V1，索引 0–4）：驱动端 Profile Position
-- 第 6–7 关节（V2，索引 5–6）：对外映射为 `ControlMode.PP`，内部使用 Motorevo P-T-M；`MotorV2` **不接受** `MIT` / `CSP`
+- J1–J5（V1，索引 0–4）：驱动端 Profile Position
+- J6–J7（V2，索引 5–6）：对外映射为 `ControlMode.PP`，内部使用 V2 P-T-M；`MotorV2` **不接受** `MIT` / `CSP`
 
 `ControlMode` 枚举可从 `linkerbot_arm` 导入：
 

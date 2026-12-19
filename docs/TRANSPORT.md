@@ -46,10 +46,10 @@ ROS2 环境按 [ROS2 接入](ROS2.md) 使用系统兼容的运动学依赖，安
 
 | 机型／关节 | 电机驱动 API | 返回值 |
 | --- | --- | --- |
-| A7 七轴、P7 J1–J5（蓝思） | `A7Motor.read_version()` | `firmware_version`、`hardware_version`，均为 `major.minor` 字符串 |
-| P7 J6–J7（泉智博） | `MotorV2.read_version()` | 十六进制 `firmware_version`，如 `0xEF260325`；`hardware_version` 为 `None` |
-| A7 Lite 七轴（灵足） | `A7liteMotor.read_version()` | `a.b.c.d` 形式的 `firmware_version`；`hardware_version` 为 `None` |
-| H75 七轴（苇熠） | `H75Motor.read_serial_number()` | 六字节序列号，编码为 12 位大写十六进制字符串 |
+| A7 七轴、P7 J1–J5 | `A7Motor.read_version()` | `firmware_version`、`hardware_version`，均为 `major.minor` 字符串 |
+| P7 J6–J7 | `MotorV2.read_version()` | 十六进制 `firmware_version`，如 `0xEF260325`；`hardware_version` 为 `None` |
+| A7 Lite 七轴 | `A7liteMotor.read_version()` | `a.b.c.d` 形式的 `firmware_version`；`hardware_version` 为 `None` |
+| H75 七轴 | `H75Motor.read_serial_number()` | 六字节序列号，编码为 12 位大写十六进制字符串 |
 
 四个方法均接受以秒为单位的 `timeout_s`（默认 1 秒）。无响应抛出 SDK `TimeoutError`；
 收到匹配但长度不足的载荷时抛出 `StateError`。这些是单电机 API，不参与周期反馈。

@@ -1,4 +1,4 @@
-"""Unit tests for A7 Lansi ``0x01 R_VERSION`` parsing (no hardware)."""
+"""Unit tests for A7 and P7 J1–J5 ``0x01 R_VERSION`` parsing (no hardware)."""
 
 from __future__ import annotations
 

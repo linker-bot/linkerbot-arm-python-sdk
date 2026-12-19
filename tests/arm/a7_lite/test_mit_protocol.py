@@ -1,4 +1,4 @@
-"""Unit tests for A7 Lite RS00 MIT / 运控 packing (no hardware)."""
+"""Unit tests for A7 Lite extended-frame MIT / 运控 packing (no hardware)."""
 
 from __future__ import annotations
 

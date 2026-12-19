@@ -1,4 +1,4 @@
-"""Weiyi IQ24 / IQ8 fixed-point helpers (big-endian on the wire)."""
+"""H75 IQ24 / IQ8 fixed-point helpers (big-endian on the wire)."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def iq24_be_to_float(data: bytes) -> float:
 
 
 def iq8_be_to_float(data: bytes) -> float:
-    """Decode Weiyi type-2 IQ8 payload (value = raw / 2^8)."""
+    """Decode H75 type-2 IQ8 payload (value = raw / 2^8)."""
     if len(data) >= 4:
         raw = struct.unpack(">i", data[:4])[0]
     elif len(data) >= 2:
@@ -118,9 +118,9 @@ def joint_rad_s_to_profile_velocity_iq(
     *,
     profile_velocity_scale: float = PROFILE_VELOCITY_SCALE,
 ) -> float:
-    """Joint rad/s → Weiyi ``0x1F`` IQ24 fraction in approximately [-1, 1].
+    """Joint rad/s → H75 ``0x1F`` IQ24 fraction in approximately [-1, 1].
 
-    Per Weiyi V1.02 appendix D: ``IQ = RPM / full_scale`` (example 6000 RPM).
+    Per H75 protocol V1.02 appendix D: ``IQ = RPM / full_scale`` (example 6000 RPM).
     Trapezoid max speed uses **motor-shaft** RPM (same gear as position ``0x0A``):
     ``IQ = (ω_joint × scale × gear × 60 / 2π) / rpm_full_scale``.
 
@@ -147,7 +147,7 @@ def profile_velocity_iq_to_joint_rad_s(
     *,
     profile_velocity_scale: float = PROFILE_VELOCITY_SCALE,
 ) -> float:
-    """Weiyi ``0x1F`` IQ fraction → user-facing joint rad/s (undoes scale)."""
+    """H75 ``0x1F`` IQ fraction → user-facing joint rad/s (undoes scale)."""
     if rpm_full_scale <= 0:
         raise ValueError(f"rpm_full_scale must be positive, got {rpm_full_scale}")
     if profile_velocity_scale <= 0:
@@ -165,7 +165,7 @@ def joint_rad_s2_to_profile_accel_iq(
     gear_ratio: float = DEFAULT_GEAR_RATIO,
     rpm_full_scale: float = DEFAULT_RPM_FULL_SCALE,
 ) -> float:
-    """Joint rad/s² → Weiyi ``0x20``/``0x21`` IQ24 fraction in approximately [-1, 1].
+    """Joint rad/s² → H75 ``0x20``/``0x21`` IQ24 fraction in approximately [-1, 1].
 
     Vendor unit is motor-shaft **RPM/s**, normalized like velocity:
     ``IQ = (α_joint × gear × 60 / 2π) / rpm_full_scale``.
@@ -181,7 +181,7 @@ def profile_accel_iq_to_joint_rad_s2(
     gear_ratio: float = DEFAULT_GEAR_RATIO,
     rpm_full_scale: float = DEFAULT_RPM_FULL_SCALE,
 ) -> float:
-    """Weiyi ``0x20``/``0x21`` IQ fraction → joint rad/s²."""
+    """H75 ``0x20``/``0x21`` IQ fraction → joint rad/s²."""
     if rpm_full_scale <= 0:
         raise ValueError(f"rpm_full_scale must be positive, got {rpm_full_scale}")
     return motor_rpm_s_to_joint_rad_s2(iq_frac * rpm_full_scale, gear_ratio)

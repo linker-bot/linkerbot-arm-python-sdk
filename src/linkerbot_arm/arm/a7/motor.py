@@ -469,7 +469,7 @@ Explicit float-register polling can still be used without these ranges.
         )
 
     def read_version(self, timeout_s: float = 1.0) -> dict[str, str]:
-        """Read Lansi firmware and hardware versions as ``major.minor`` strings."""
+        """Read firmware and hardware versions for A7 and P7 J1–J5 as ``major.minor`` strings."""
         data = self._read_register(InternalSensorType.R_VERSION, timeout_s)
         if len(data) < 4:
             raise StateError(

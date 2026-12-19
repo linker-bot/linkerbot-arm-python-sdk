@@ -1,7 +1,7 @@
-"""H75 joint motor driver (Weiyi CAN protocol, IQ24 big-endian).
+"""H75 joint motor driver (CAN, IQ24 big-endian).
 
 Public surface mirrors :class:`linkerbot_arm.arm.a7.motor.A7Motor` so the arm
-class can loop over motors uniformly. Wire encoding follows the Weiyi V1.02
+class can loop over motors uniformly. Wire encoding follows the H75 protocol V1.02
 manual (not A7's IEEE float little-endian firmware fork).
 """
 
@@ -56,7 +56,7 @@ from .model import CurrentState, H75MotorConfig
 
 logger = logging.getLogger(__name__)
 
-# Placeholder current full-scale from Weiyi manual examples until per-joint table.
+# Placeholder current full-scale from H75 protocol examples until per-joint table.
 _DEFAULT_CURRENT_FULL_SCALE_A = 33.0
 
 
@@ -83,13 +83,13 @@ class InternalSensorType(IntEnum):
     POSITION_KP = 0x19
     VELOCITY_KP = 0x17
     VELOCITY_KI = 0x18
-    # Weiyi handshake / heartbeat (A7 customized this to 0x01).
+    # H75 handshake / heartbeat. A7 uses 0x01 for version reads.
     HANDSHAKE = 0x00
     SERIAL_NUMBER = 0x02
 
 
 class _ControlModeValue(int, Enum):
-    """Weiyi mode table (appendix B).
+    """H75 mode table (appendix B).
 
     ``PP`` → ``0x06`` position trapezoid (S-curve).
     ``CSP`` → ``0x03`` ordinary position (no drive-side profile; streaming).
@@ -404,8 +404,8 @@ class H75Motor:
     def set_control_mode(self, mode: ControlMode) -> None:
         if mode not in _CONTROL_MODE_MAP:
             raise ValidationError(
-                "H75Motor only supports ControlMode.PP (Weiyi 0x06 S-curve) "
-                f"and ControlMode.CSP (Weiyi 0x03 position); got {mode!r}"
+                "H75Motor only supports ControlMode.PP (0x06 S-curve) "
+                f"and ControlMode.CSP (0x03 position); got {mode!r}"
             )
         mode_byte = _CONTROL_MODE_MAP[mode]
         self._send_checked(bytes([0x07, int(mode_byte)]))
@@ -423,11 +423,11 @@ class H75Motor:
             raise StateError(f"{describe_motor(self._id)} did not confirm disable")
 
     def release_brake(self) -> None:
-        """Open brake (Weiyi ``0xF4 01``; 2.X series with brake only)."""
+        """Open brake (``0xF4 01``; H75 J1–J2 only)."""
         self._send_checked(bytes([0xF4, 0x01]))
 
     def lock_brake(self) -> None:
-        """Lock brake (Weiyi ``0xF4 00``; 2.X series with brake only)."""
+        """Lock brake (``0xF4 00``; H75 J1–J2 only)."""
         self._send_checked(bytes([0xF4, 0x00]))
 
     def calibrate_zero(self) -> None:
@@ -600,7 +600,7 @@ class H75Motor:
         )
 
     def read_serial_number(self, timeout_s: float = 1.0) -> str:
-        """Read the six-byte Weiyi actuator serial number as uppercase hex."""
+        """Read the six-byte H75 actuator serial number as uppercase hex."""
         data = self._read_register(InternalSensorType.SERIAL_NUMBER, timeout_s)
         if len(data) < 6:
             raise StateError(

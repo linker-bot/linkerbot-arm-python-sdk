@@ -59,7 +59,7 @@ class CommType(int, Enum):
 def float_to_uint(x: float, x_min: float, x_max: float, bits: int) -> int:
     """Quantize ``x`` into an unsigned integer in ``[0, 2**bits - 1]``.
 
-    Matches the RS00 manual ``float_to_uint`` helper used for MIT packing.
+    Matches the A7 Lite protocol manual ``float_to_uint`` helper used for MIT packing.
     """
     if x > x_max:
         x = x_max
@@ -264,7 +264,7 @@ class A7liteMotor:
         )
 
     def set_limit_spd(self, limit_spd: float) -> None:
-        """CSP velocity limit (RS00 ``0x7017``), rad/s."""
+        """CSP velocity limit (``0x7017``), rad/s."""
         self._write_register_float(0x7017, limit_spd)
         self._limit_spd = limit_spd
 
@@ -286,7 +286,7 @@ class A7liteMotor:
         kd: float,
         torque: float = 0.0,
     ) -> None:
-        """Send one RS00 private-protocol MIT / 运控 command (comm type 1).
+        """Send one A7 Lite extended-frame MIT / 运控 command (comm type 1).
 
         Control law: ``t_ref = kd*(v_des-v) + kp*(p_des-p) + t_ff``.
 
@@ -380,7 +380,7 @@ class A7liteMotor:
         self._send_checked(CommType.Type22, b"\x01\x02\x03\x04\x05\x06\x07\x08")
 
     def read_version(self, timeout_s: float = 1.0) -> dict[str, str | None]:
-        """Read Lingzu AppCodeVersion (Type17, index ``0x1003``) as ``a.b.c.d``."""
+        """Read A7 Lite AppCodeVersion (Type17, index ``0x1003``) as ``a.b.c.d``."""
         data = self._read_register(_APP_CODE_VERSION_INDEX, timeout_s)
         if len(data) < 4:
             raise StateError(

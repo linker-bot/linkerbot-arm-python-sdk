@@ -136,7 +136,7 @@ def _dequantize(raw: int, vmin: float, vmax: float, bits: int) -> float:
 
 
 class MotorV2:
-    """Driver for the V2 motor variant in Motorevo P-T-M control mode.
+    """Driver for P7 J6–J7 in V2 P-T-M control mode.
 
     Designed to be ducktype-compatible with
     :class:`linkerbot_arm.arm.a7.motor.A7Motor`: same method names, same property
@@ -302,7 +302,7 @@ class MotorV2:
     ) -> bytes:
         """Build an 8-byte P-T-M position target with torque feedforward.
 
-        Layout (Motorevo §6.3.2): theta_ref 16-bit BE, v_ref 12-bit,
+        Layout (P7 V2 protocol §6.3.2): theta_ref 16-bit BE, v_ref 12-bit,
         position Kp 12-bit, position Kd 12-bit, T_ref 12-bit, packed across
         the remaining six bytes. Every parameter is linearly quantised
         against the configured MIN/MAX range.
@@ -591,7 +591,7 @@ class MotorV2:
             self._id,
             mode_value,
         )
-        # Stay in Rest during Flash erase/write (Motorevo requires mode and
+        # Stay in Rest during Flash erase/write (the V2 driver requires mode and
         # CAN frame layout to match before Motor State).
         self._send_control(_ENTER_REST_STATE)
         self._write_flash_param(
@@ -857,7 +857,7 @@ class MotorV2:
     # ------------------------------------------------------------------ #
 
     def read_version(self, timeout_s: float = 1.0) -> dict[str, str | None]:
-        """Read Motorevo Flash index 10 as a firmware version such as ``0xEF260325``."""
+        """Read P7 V2 Flash index 10 as a firmware version such as ``0xEF260325``."""
         data = self._read_flash_param(_FLASH_INDEX_FIRMWARE_VERSION, timeout_s)
         if len(data) < 4:
             raise StateError(
