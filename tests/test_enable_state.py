@@ -170,7 +170,9 @@ def drive_status(arm, bus):
     if isinstance(arm, A7lite):
         for motor in arm._motors:
             bus.lite_report(motor._id)
-    return arm.get_enable_state(timeout=0.01)
+    # A short timeout can expire before send on a coarse host clock, even
+    # with synchronous fake replies. These checks exercise reply contents.
+    return arm.get_enable_state(timeout=0.1)
 
 
 def test_read_only_status_disabled_enabled_and_partial(device):
@@ -233,7 +235,7 @@ def test_refused_enable_is_warning_and_measured_disabled(device, caplog):
     assert "motor 63" in caplog.text
     assert not arm._motors[2]._enabled
     assert all(motor._enabled for motor in arm._motors[3:])
-    assert arm.get_enable_state(timeout=0.01).state == "partial"
+    assert drive_status(arm, bus).state == "partial"
 
 
 def test_send_failure_still_raises(device):
@@ -374,6 +376,8 @@ def test_invalid_status_blocks_previously_enabled_joint(device):
     arm.enable()
     bus.invalid.add(63)
     assert drive_status(arm, bus).joints[2].enabled is None
+    cached = arm.get_enable_state(refresh=False).joints[2]
+    assert cached.enabled is None and cached.received_at is not None
     with pytest.raises(StateError, match="J3.*no confirmation"):
         arm.set_joint_angles({3: 0.15})
     arm.set_joint_angles({4: 0.15})
@@ -385,11 +389,11 @@ def test_older_enabled_reply_cannot_replace_newer_disabled_status(device):
 
     arm, bus = device
     arm.enable()
-    older_received_at = time.monotonic()
     bus.enabled[63] = False
     observed = drive_status(arm, bus).joints[2]
     assert observed.enabled is False
-    with reception_time(older_received_at):
+    # Make the injected frame strictly older even with a coarse host clock.
+    with reception_time(observed.received_at - 0.001):
         bus.reply(63, b"\x2b\x01")
     assert arm.get_enable_state(refresh=False).joints[2] == observed
     with pytest.raises(StateError, match="J3.*not enabled"):
@@ -451,6 +455,35 @@ def test_h75_brakes_only_release_the_confirmed_joint(device, caplog):
     assert releases == [62]
     assert "motor 61" in caplog.text
     assert all(motor._enabled for motor in arm._motors[1:])
+
+
+@pytest.mark.parametrize("device", [H75], indirect=True, ids=["H75"])
+@pytest.mark.parametrize("disabled_during_send", [False, True])
+def test_h75_brake_release_orders_disabled_replies_in_one_clock_tick(
+    device, monkeypatch, disabled_during_send
+):
+    from linkerbot_arm._transport.reception import reception_time
+    from linkerbot_arm.arm.h75 import motor as h75_motor
+
+    arm, bus = device
+    motor = arm._motors[0]
+    tick = time.monotonic()
+    monkeypatch.setattr(h75_motor, "time", SimpleNamespace(monotonic=lambda: tick))
+    send = bus.send
+
+    def send_with_disabled_reply(message):
+        send(message)
+        if disabled_during_send and bytes(message.data) == b"\xf4\x01":
+            bus.reply(61, b"\x2b\x00")
+
+    monkeypatch.setattr(bus, "send", send_with_disabled_reply)
+    with reception_time(tick):
+        bus.reply(61, b"\x2b\x00")
+        bus.reply(61, b"\x2b\x01")
+        motor.release_brake()
+        assert motor._brake_release_sent is not disabled_during_send
+        bus.reply(61, b"\x2b\x00")
+        assert not motor._brake_release_sent
 
 
 @pytest.mark.parametrize("device", [H75], indirect=True, ids=["H75"])

@@ -1,6 +1,6 @@
 [project]
 name = "linkerbot-arm"
-version = "1.0.1"
+version = "1.1.0"
 description = "LinkerBot A7, A7lite, P7 and H75 robotic arm Python SDK"
 readme = "README.md"
 authors = [{ name = "LinkerBot" }, { name = "Jason Yip", email = "yezi.2022@outlook.com" }]

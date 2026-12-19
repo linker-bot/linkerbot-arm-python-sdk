@@ -35,7 +35,7 @@ source .venv/bin/activate
 发布后推荐按版本安装；Arm 会自动解析 `linkerbot-transport[can]>=1.0.1,<2.0.0`：
 
 ```bash
-python -m pip install "linkerbot-arm[kinetix]==1.0.1"
+python -m pip install "linkerbot-arm[kinetix]==1.1.0"
 python -m pip check
 ```
 

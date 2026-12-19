@@ -212,11 +212,13 @@ class A7liteMotor(_MotorEnableFeedback):
     def _query_drive_state(self, timeout_s: float = 0.1) -> tuple[bool, int]:
         """Read a new status using the same report-OFF request as polling."""
         after = time.monotonic()
+        previous = self._drive_status
         self._send_checked(CommType.Type24, _REPORT_OFF)
         deadline = time.monotonic() + timeout_s
         while True:
             sample = self._drive_status
-            if sample is not None and sample[0] >= after:
+            # A new report can share a timestamp with the cached report.
+            if sample is not None and sample is not previous and sample[0] >= after:
                 _, state, fault = sample
                 if state not in (0, 2):
                     raise StateError(
@@ -249,9 +251,10 @@ class A7liteMotor(_MotorEnableFeedback):
     def _query_enable_after_command(self, timeout_s: float) -> JointEnableState:
         with _enable_wait_lock(self._enable_query_lock):
             after = time.monotonic()
+            previous = self._enable_feedback
             self._query_drive_state(timeout_s)
             sample = self._enable_feedback
-            if sample is None or sample.received_at < after:
+            if sample is None or sample is previous or sample.received_at < after:
                 raise StateError(f"Motor {self._id} has no fresh enable feedback")
             return sample
 

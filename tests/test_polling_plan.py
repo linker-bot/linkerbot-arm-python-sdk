@@ -155,7 +155,7 @@ def test_sdk_control_and_query_frames_match_slot_budget(
     if cls is H75:
         # This test budgets commands after the drive and brake transitions.
         for motor in arm._motors[:2]:
-            motor._brake_release_started_at = time.monotonic()
+            motor._brake_release_revision = motor._disabled_revision
     if cls is A7lite:
         bus.control_replies = {motor._id for motor in arm._motors}
     positions = [bytes(m._prepare_angle(0.1).message.data) for m in arm._motors]
