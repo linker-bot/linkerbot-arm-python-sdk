@@ -47,7 +47,8 @@
     <parent link="L1_Link" />
     <child link="L2_Link" />
     <axis xyz="-1 0 0" />
-    <limit lower="-3.14" upper="0" effort="0" velocity="0" />
+    <!-- Allow 0.5 degrees of mechanical tolerance at zero. -->
+    <limit lower="-3.14" upper="0.008726646259971648" effort="0" velocity="0" />
   </joint>
 
   <link name="L3_Link">
