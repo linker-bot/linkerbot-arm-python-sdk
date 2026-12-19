@@ -68,6 +68,40 @@ def test_unsupported_or_invalid_ranges_retain_float_query_fallback():
     assert motor._packed_ranges is None
 
 
+@pytest.mark.parametrize("range_reply", ["valid", "missing", "invalid"])
+def test_startup_retries_missing_ranges_before_probing_combined_feedback(range_reply):
+    motor = A7Motor(61, Mock())
+
+    def read_range(cmd, timeout):
+        if timeout <= 0.02 or range_reply == "missing":
+            raise TimeoutError("range reply missed the deadline")
+        if range_reply == "invalid":
+            return float("nan")
+        return -10 if cmd & 1 else 10
+
+    def reply_to_probe(data):
+        assert data == b"\x08\x00\x00\x00\x00"
+        reply = packed()
+        reply.data[0] = 0x08
+        motor._on_message(reply)
+
+    motor._read_register_float = Mock(side_effect=read_range)
+    motor._read_register = Mock(return_value=b"\x05")
+    motor._send_checked = Mock(side_effect=reply_to_probe)
+    motor._read_packed_ranges(0.02)
+    assert motor._packed_ranges is None
+    if range_reply == "valid":
+        motor._probe_current_feedback()
+        motor._send_checked.assert_called_once()
+        assert motor._feedback.angle == pytest.approx(32799 / 65535 * 20 - 10)
+    else:
+        with pytest.raises(StateError, match="packed ranges required"):
+            motor._probe_current_feedback()
+        motor._read_register.assert_not_called()
+        motor._send_checked.assert_not_called()
+    assert motor._read_register_float.call_count > 1
+
+
 def test_each_measurement_skips_queries_during_command_feedback_then_resumes(
     monkeypatch,
 ):

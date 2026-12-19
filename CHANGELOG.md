@@ -20,6 +20,7 @@
 
 - Avoid implicit disable during H75 and A7 Lite control and lifecycle operations; report unconfirmed enable or rollback to the caller.
 - Correctly distinguish H75 brake sends and A7 Lite status replies when events share the same host clock timestamp.
+- Retry A7 and P7 packed-feedback range reads during startup before failing on missing calibration.
 - Extend the zero-side J2 limit to +8° on the left H75 and −8° on the right H75.
 - Apply the H75 joint speed cap to CSP linear planning while retaining the existing PP encoding and compensation.
 

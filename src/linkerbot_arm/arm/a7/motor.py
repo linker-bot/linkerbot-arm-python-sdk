@@ -523,6 +523,10 @@ class A7Motor(_MotorEnableFeedback):
 
     def _probe_current_feedback(self) -> None:
         if self._packed_ranges is None:
+            # The optional constructor probe uses a short reply timeout.
+            # Give the required range reads the regular startup reply budget.
+            self._read_packed_ranges(_STARTUP_POLL_TIMEOUT_S)
+        if self._packed_ranges is None:
             raise StateError(f"Motor {self._id}: packed ranges required for 0x08")
 
         def read_mode():
