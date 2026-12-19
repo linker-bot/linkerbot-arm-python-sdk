@@ -7,7 +7,9 @@ H75_URDF_XC1.urdf, with line endings and comment trailing whitespace normalized.
 import hashlib
 import xml.etree.ElementTree as ET
 from importlib.resources import files
+from math import radians
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -123,6 +125,12 @@ def test_h75_preserves_cad_geometry_and_maps_raw_encoder_angles(side, letter):
             )
             limit, original = joint.find("limit"), cad.find("limit")
             mapped = sorted([sign * float(original.get(k)) for k in ("lower", "upper")])
+            if index == 2:
+                # Only the zero-side software limit may differ from the CAD.
+                if side == "left":
+                    mapped[1] = radians(8)
+                else:
+                    mapped[0] = radians(-8)
             assert [float(limit.get(k)) for k in ("lower", "upper")] == pytest.approx(
                 mapped
             )
@@ -136,6 +144,23 @@ def test_h75_preserves_cad_geometry_and_maps_raw_encoder_angles(side, letter):
 @pytest.fixture
 def pin():
     return pytest.importorskip("pinocchio")
+
+
+@pytest.mark.parametrize("side,sign", [("left", 1), ("right", -1)])
+def test_h75_joint2_targets_use_mirrored_zero_side_limit(pin, side, sign):
+    from linkerbot_arm.arm.common._motion import validate_target
+    from linkerbot_arm.arm.kinetix import ArmKinetix
+    from linkerbot_arm.exceptions import ValidationError
+
+    arm = SimpleNamespace(_kx=ArmKinetix.from_builtin("h75", side), _motors=[None] * 7)
+    angles = [0.0] * 7
+    for degrees in (0, 8, -90):
+        angles[1] = radians(sign * degrees)
+        validate_target(arm, angles)
+
+    angles[1] = radians(sign * 8.001)
+    with pytest.raises(ValidationError, match="Joint 1 angle .* out of range"):
+        validate_target(arm, angles)
 
 
 @pytest.mark.parametrize("side,letter", [("left", "l"), ("right", "r")])
