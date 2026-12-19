@@ -1,6 +1,19 @@
 # 状态读取
 
+## 使能反馈与软件停止
+
+四款型号统一支持 `get_enable_state(refresh=True, timeout=1.0)`，返回 J1～J7 的实际使能状态、CAN ID、主机单调接收时间和查询错误。`enabled` 为 `True`、`False` 或 `None`（未知）；`state` 为 `enabled`、`disabled`、`partial` 或 `unknown`，超过 0.5 s 的反馈不算当前状态。`timeout` 是单关节回复等待时间；`refresh=False` 只读缓存，不发 CAN 请求。
+
+`enable()` 逐轴确认。没有确认反馈时，记录关节号和 CAN ID 后继续；返回值仍为 `None`。CAN 发送失败、模式冲突和驱动故障仍会报错。每轴的 `motion_ready` 和 `motion_blocked_by` 说明该驱动的反馈和 SDK 位置目标检查是否都通过。 运行模式缺少回读的轴暂不可运动，即使它已报告使能。
+
+`set_joint_angles({4: 0.15})` 只给 J4 下发 0.15 弧度的位置目标，检查该轴的使能、模式、故障和限位。`set_angles()`、`move_j()`、`move_p()` 和 `move_l()` 必须等七轴全部就绪。
+
+H75 整臂运动与 `resume()` 还要求 J1/J2 均已使能，并且 SDK 已在本轮使能后成功发送对应的松闸指令。重新使能、请求抱闸或失能、观察到失能反馈，都会使旧的松闸发送记录失效。`get_enable_state()` 只读驱动使能状态，不发送松闸指令，也不表示机械抱闸已打开。遇到松闸待发送提示，应在停稳后调用 `enable()` 补齐。
+
+`is_software_stopped()` 只读取当前 SDK 会话的软件停止锁，不访问总线，不代表物理急停按钮或实物已停稳。`emergency_stop()` 会打断使能等待，取消尚未发送的使能帧，并尝试保持可能已使能的轴。模式、位置或保持发送未确认时会指出对应轴，不因缺回包自动失能。`enable()` 不解锁，恢复入口仍为 `resume()`。协议来源、时间戳和兼容性见[统一接口说明](../../../../ENABLE_STATE.md)。
+
 H75 反馈提供角度、速度、电流和温度。电流不等于关节扭矩；当前没有可靠的 Nm 换算参数。
+
 
 ```python
 from linkerbot_arm import H75, PollingPlan

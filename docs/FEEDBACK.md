@@ -40,8 +40,8 @@ unchanged; do not mix them with the new monotonic times. `get_state()` also
 computes forward kinematics and is unnecessary for frequent joint publication.
 
 The [ROS2 adapter](https://github.com/linker-bot/linkerbot-arm-ros2-sdk)
-uses complete snapshots for state publication and retains internal per-field health diagnostics. It suppresses incomplete/stale state and maps reception times
-conservatively into the node's ROS clock. See its
+uses complete snapshots for state publication and retains internal per-field health
+diagnostics. It suppresses incomplete or stale state. See its
 [feedback documentation](https://github.com/linker-bot/linkerbot-arm-ros2-sdk/blob/main/docs/feedback.md)
 for `JointState.header.stamp` semantics.
 

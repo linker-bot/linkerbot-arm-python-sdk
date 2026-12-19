@@ -56,7 +56,7 @@
   expire unstarted queued frames; send/readback results do not certify physical
   brake motion or EEPROM persistence.
 
-- Add H75 from linkerbot-python-sdk feat/h75_arm@9041b05: Weiyi IQ24 motors,
+- Add H75 from linkerbot-python-sdk feat/h75_arm@9041b05: IQ24 joint drivers,
   configurable per-joint scaling, left/right URDF and lazy public exports.
   Use explicit amperes via get_currents()/get_current_states(); torque remains
   unavailable rather than mislabeling current as Nm.
@@ -127,7 +127,7 @@
   in `requirements/transport.txt`. Public calls, FIFO ordering, 2000-frame
   capacity and successful-send pacing remain compatible; no release is implied.
 
-- Add A7lite RS00 private-protocol MIT and CSP modes, per-joint mode selection,
+- Add A7 Lite extended-frame MIT and CSP modes, per-joint mode selection,
   mixed-mode target streaming and CSP speed limits from the full SDK's #177.
 - Stop each joint using its configured mode: PP/CSP keep their respective speed
   limits at zero until explicit recovery; MIT commands a hold at the measured position. Mode changes

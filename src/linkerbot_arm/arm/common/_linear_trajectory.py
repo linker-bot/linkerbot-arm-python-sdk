@@ -40,6 +40,7 @@ def _peaks(start, waypoints):
 def plan_bounded_linear(
     arm, current_pose, current_angles, target_pose, *, profiles, **requested
 ):
+    """Retime the line against supplied joint bounds, skipping unused ramps."""
     from scipy.spatial.transform import Rotation
 
     distance = math.dist(current_pose.to_list()[:3], target_pose.to_list()[:3])
@@ -96,18 +97,13 @@ def plan_bounded_linear(
         if not waypoints or arm._motion_timer._wait_cancelled(0):
             return [], None
         peaks = _peaks(current_angles, waypoints)
-        ratio = (
-            1.0
-            if profiles is None
-            else max(
-                max(peak / bound for peak, bound in zip(peaks[0], profiles[0])),
-                math.sqrt(
-                    max(peak / bound for peak, bound in zip(peaks[1], profiles[1]))
-                ),
-                math.sqrt(
-                    max(peak / bound for peak, bound in zip(peaks[2], profiles[2]))
-                ),
-            )
+        ratio = max(
+            (
+                max(peak / bound for peak, bound in zip(measured, bounds)) ** power
+                for measured, bounds, power in zip(peaks, profiles or (), (1, 0.5, 0.5))
+                if bounds is not None
+            ),
+            default=1.0,
         )
         if ratio <= 1 + 1e-8:
             return waypoints, {

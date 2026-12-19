@@ -7,12 +7,14 @@ from typing import Literal
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+from linkerbot_arm.enable_state import _confirm_enable, _enable_sleep
 from linkerbot_arm.feedback import ArmFeedback, read_feedback
 from linkerbot_arm._transport import arm_dispatcher, close_arm, exit_arm
 from linkerbot_arm._transport.targets import (
     ArmMotionQueueMixin,
     start_feedback_slots,
     stop_feedback_slots,
+    submit_position_targets,
     submit_targets,
 )
 from linkerbot_arm.arm.a7.motor import A7Motor, SensorType
@@ -89,12 +91,14 @@ def _guard_configuration(method):
 class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     """7-DoF arm with two motor variants on a single CAN bus.
 
-    Joints 0-4 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte
-    protocol, drive-side trapezoidal trajectory generation).
+    J1–J5 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte
+    protocol, drive-side Profile Position with trapezoidal trajectories).
 
-    Joints 5-6 use :class:`linkerbot_arm.arm.p7.motor_v2.MotorV2`
-    (packed-frame protocol, Motorevo P-T-M / 力位混合 mode with drive-side
-    position PD + torque feedforward — no internal trajectory generator).
+    J6–J7 use :class:`linkerbot_arm.arm.p7.motor_v2.MotorV2` for P-T-M
+    position tracking (drive-side PD and optional torque feedforward, with
+    no drive-side trajectory generation). The arm API accepts position
+    targets and can read drive-reported joint torque. It does not expose
+    joint torque control or end-effector force control.
     Init idempotently writes Flash Control Mode ``0x02`` on those joints.
 
     To unify behaviour across the mixed motor types, the motion methods
@@ -198,7 +202,7 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         try:
             if combined_interval is not None:
                 slots = start_feedback_slots(
-                    self._can_dispatcher, combined_interval, self._motors, layout="p7"
+                    self._can_dispatcher, combined_interval, self._motors
                 )
             # FA includes temperature; a single stream satisfies both.
             wrist_rate = max(plan.joint_state_hz, plan.temperature_hz)
@@ -230,13 +234,16 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         self._motion_timer.wait_done()
 
     def set_control_mode(self, mode: ControlMode) -> None:
-        for motor in self._motors:
-            motor.set_control_mode(mode)
-        self._control_mode = mode
-
-    @_guard_configuration
-    def enable(self) -> None:
         with self._motion_timer._lock:
+            if self.is_moving():
+                raise StateError("Cannot change P7 control mode during an SDK motion")
+            self._configure_position_drives(mode)
+
+    def enable(self) -> None:
+        with self._enable_scope():
+            self._require_target_connection()
+            if self.is_moving():
+                raise StateError("Cannot enable P7 during an SDK motion")
             with self._holding_targets():
                 self._reset_stream_target()
                 self.reset_error()
@@ -246,13 +253,16 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     else ControlMode.PP
                 )
                 self.set_control_mode(control_mode)
-                if getattr(self._motion_timer, "_halted", False):
-                    for motor in self._motors:
-                        motor.set_angle(self._fresh_hold_angle(motor))
-                for motor in self._motors:
-                    motor.enable()
-
-                time.sleep(0.1)
+            candidates = range(len(self._motors))
+            if self._motion_timer._halted:
+                candidates = self._seed_enable_positions(candidates)
+            for i in candidates:
+                self._motors[i].enable()
+            _enable_sleep(0.1)
+            # Readback can wait for an absent drive. Do not hold the shared
+            # target lock here: healthy motors still need their idle heartbeat.
+            for i in candidates:
+                _confirm_enable(self._motors[i])
             # Enabling a drive does not release a software stop.
 
     def disable(self) -> None:
@@ -270,34 +280,20 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
 
     def emergency_stop(self) -> None:
         """Latch admission, cancel queued targets and request a measured hold."""
-        with self._motion_timer._lock:
-            self._pause_motion_targets()
-            reset = getattr(self, "_reset_stream_target", None)
-            if reset is not None:
-                reset()
-            errors = []
-            with self._holding_targets():
-                for motor in self._motors:
-                    if not getattr(motor, "_enabled", False):
-                        continue
-                    try:
-                        motor.set_angle(self._fresh_hold_angle(motor))
-                    except Exception as error:
-                        errors.append(error)
-                if errors:
-                    raise errors[0]
+        with self._software_stop():
+            self._reset_stream_target()
+            self._hold_position_drives()
 
     def set_angles(self, angles: list[float]) -> None:
-        """Submit one seven-joint position target in radians, without planning."""
+        """Stream a seven-joint target in radians; replace any unstarted target."""
         with self._motion_timer._lock:
             self._require_direct_target()
             validate_target(self, angles)
-            submit_targets(
+            submit_position_targets(
                 (
                     motor._prepare_angle(angle)
                     for motor, angle in zip(self._motors, angles)
                 ),
-                use_feedback_slot=True,
             )
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
@@ -318,6 +314,8 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 raise StateError("Motion stopped; call resume() before new targets")
             validate_target(self, angles, check_limits=check_limits)
             owned = self._motion_timer._is_worker_thread()
+            if owned:
+                self._require_joints_ready()
             if self.is_moving() and not owned:
                 raise StateError("Cannot stream external targets during an SDK motion")
             profile = getattr(self, "_point_target_profile", None) if owned else None
@@ -486,6 +484,7 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         return [motor.control_acceleration.acceleration for motor in self._motors]
 
     def get_torques(self) -> list[float]:
+        """Read cached joint torque reported by the drives, in N·m."""
         return [motor.torque.torque for motor in self._motors]
 
     def get_temperatures(self) -> list[float]:
@@ -506,7 +505,9 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     ) -> None:
         # V2 joints require host interpolation; retain synchronous streaming
         # even when blocking=False, which only omits the final settling wait.
-        with self._motion_timer._stream_scope() as active:
+        with self._motion_timer._stream_scope(
+            guard=self._require_joints_ready
+        ) as active:
             if not active:
                 return
             self._execute_joint_target(target_joints, blocking=blocking)
@@ -576,7 +577,9 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         current_angles: list[float] | None = None,
         blocking: bool = True,
     ) -> None:
-        with self._motion_timer._stream_scope() as active:
+        with self._motion_timer._stream_scope(
+            guard=self._require_joints_ready
+        ) as active:
             if not active:
                 return
             angles = self.get_angles() if current_angles is None else current_angles
@@ -613,7 +616,9 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 f"angular_acceleration {angular_acceleration} out of range (0, {MOVE_L_MAX_ANGULAR_ACCELERATION}]"
             )
 
-        with self._motion_timer._stream_scope() as active:
+        with self._motion_timer._stream_scope(
+            guard=self._require_joints_ready
+        ) as active:
             if not active:
                 return
             if current_angles is not None and current_pose is not None:

@@ -47,7 +47,8 @@
     <parent link="L1_Link" />
     <child link="L2_Link" />
     <axis xyz="-1 0 0" />
-    <limit lower="-3.14" upper="0" effort="0" velocity="0" />
+    <!-- SDK soft limit on the zero side: +8 degrees. -->
+    <limit lower="-3.14" upper="0.13962634015954636" effort="0" velocity="0" />
   </joint>
 
   <link name="L3_Link">

@@ -64,7 +64,8 @@ class CANMessageDispatcher(TargetQueueMixin, _TransportDispatcher):
         self._tx_stopped = threading.Event()
         self._tx_errors = 0
         self._tx = TransmitArbiter(
-            self._dispatch_frame, fifo_capacity=self.SEND_QUEUE_SIZE
+            lambda work: self._dispatch_arm_work(work, self._dispatch_frame),
+            fifo_capacity=self.SEND_QUEUE_SIZE,
         )
         try:
             super().__init__(

@@ -27,7 +27,6 @@ SAFETY_GUARDS = {
         "A7lite.calibrate_zero": "_guard_parameters",
     },
     "linkerbot/arm/p7/p7.py": {
-        "P7.enable": "_guard_configuration",
         "P7.set_velocities": "_guard_configuration",
         "P7.set_accelerations": "_guard_configuration",
     },

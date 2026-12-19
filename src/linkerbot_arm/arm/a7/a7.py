@@ -1,5 +1,4 @@
 import functools
-import time
 import warnings
 from typing import Literal
 
@@ -11,6 +10,7 @@ from linkerbot_arm._transport.targets import (
     ArmMotionQueueMixin,
     start_feedback_slots,
     stop_feedback_slots,
+    submit_position_targets,
     submit_targets,
 )
 from linkerbot_arm.arm.a7.consts import (
@@ -40,6 +40,7 @@ from linkerbot_arm.arm.common._motion import (
 )
 from linkerbot_arm.arm.common._stream import plan_linear, stream_targets
 from linkerbot_arm.comm import CanInterface, CANMessageDispatcher
+from linkerbot_arm.enable_state import _confirm_enable, _enable_sleep
 from linkerbot_arm.exceptions import StateError, ValidationError
 from linkerbot_arm.feedback import ArmFeedback, read_feedback
 from linkerbot_arm.motion_timer import CancellableHomeMixin, MotionTimer
@@ -155,12 +156,20 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         self._motion_timer.wait_done()
 
     def set_control_mode(self, mode: ControlMode) -> None:
-        for motor in self._motors:
-            motor.set_control_mode(mode)
-        self._control_mode = mode
+        with self._motion_timer._lock:
+            if self.is_moving():
+                raise StateError("Cannot change A7 control mode during an SDK motion")
+            self._configure_position_drives(mode)
 
     def enable(self) -> None:
-        with self._motion_timer._lock:
+        with self._enable_scope():
+            if any(
+                getattr(self, field, False)
+                for field in ("_closed", "_closing", "_bus_error")
+            ):
+                raise StateError("A7 connection is unavailable")
+            if self.is_moving():
+                raise StateError("Cannot enable A7 during an SDK motion")
             with self._holding_targets():
                 self.reset_error()
                 control_mode = (
@@ -169,13 +178,16 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     else ControlMode.PP
                 )
                 self.set_control_mode(control_mode)
-                if getattr(self._motion_timer, "_halted", False):
-                    for motor in self._motors:
-                        motor.set_angle(self._fresh_hold_angle(motor))
-                for motor in self._motors:
-                    motor.enable()
-
-                time.sleep(0.1)
+            candidates = range(len(self._motors))
+            if self._motion_timer._halted:
+                candidates = self._seed_enable_positions(candidates)
+            for i in candidates:
+                self._motors[i].enable()
+            _enable_sleep(0.1)
+            # Readback can wait for an absent drive. Do not hold the shared
+            # target lock here: healthy motors still need their idle heartbeat.
+            for i in candidates:
+                _confirm_enable(self._motors[i])
             # Enabling a drive does not release a software stop.
 
     def disable(self) -> None:
@@ -192,34 +204,19 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
 
     def emergency_stop(self) -> None:
         """Latch admission, cancel queued targets and request a measured hold."""
-        with self._motion_timer._lock:
-            self._pause_motion_targets()
-            reset = getattr(self, "_reset_stream_target", None)
-            if reset is not None:
-                reset()
-            errors = []
-            with self._holding_targets():
-                for motor in self._motors:
-                    if not getattr(motor, "_enabled", False):
-                        continue
-                    try:
-                        motor.set_angle(self._fresh_hold_angle(motor))
-                    except Exception as error:
-                        errors.append(error)
-                if errors:
-                    raise errors[0]
+        with self._software_stop():
+            self._hold_position_drives()
 
     def set_angles(self, angles: list[float]) -> None:
-        """Submit one seven-joint position target in radians, without planning."""
+        """Stream a seven-joint target in radians; replace any unstarted target."""
         with self._motion_timer._lock:
             self._require_direct_target()
             validate_target(self, angles)
-            submit_targets(
+            submit_position_targets(
                 (
                     motor._prepare_angle(angle)
                     for motor, angle in zip(self._motors, angles)
                 ),
-                use_feedback_slot=True,
             )
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
@@ -231,13 +228,14 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 raise StateError("A7 connection is closed or closing")
             if getattr(self._motion_timer, "_halted", False):
                 raise StateError("Motion stopped; call resume() before new targets")
+            if self._motion_timer._is_worker_thread():
+                self._require_joints_ready()
             validate_target(self, angles, check_limits=check_limits)
             submit_targets(
                 (
                     motor._prepare_angle(angle)
                     for motor, angle in zip(self._motors, angles)
                 ),
-                use_feedback_slot=not self._motion_timer._is_worker_thread(),
             )
 
     def set_velocities(self, velocities: list[float]) -> None:
@@ -334,11 +332,14 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         *,
         blocking: bool = True,
     ) -> None:
-        validate_target(self, target_joints)
-        self._motion_timer._start_with_target(
-            lambda: point_duration(self, target_joints),
-            lambda: self._set_angles(target_joints),
-        )
+        with self._motion_timer._lock:
+            self._motion_timer._require_admission()
+            self._require_joints_ready()
+            validate_target(self, target_joints)
+            self._motion_timer._start_with_target(
+                lambda: point_duration(self, target_joints),
+                lambda: self._set_angles(target_joints),
+            )
         if blocking:
             self.wait_motion_done()
 
@@ -360,6 +361,7 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             plan,
             lambda target: point_duration(self, target),
             lambda target: self._set_angles(target, check_limits=False),
+            guard=self._require_joints_ready,
         )
         if blocking:
             self.wait_motion_done()
@@ -393,7 +395,9 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 f"angular_acceleration {angular_acceleration} out of range (0, {MOVE_L_MAX_ANGULAR_ACCELERATION}]"
             )
 
-        with self._motion_timer._stream_scope() as active:
+        with self._motion_timer._stream_scope(
+            guard=self._require_joints_ready
+        ) as active:
             if not active:
                 return
             if current_angles is not None and current_pose is not None:

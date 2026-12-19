@@ -92,8 +92,8 @@ PP 保留用户通过 `set_velocities()`、`set_accelerations()`、`set_decelera
 不再临时提高到编码上限。SDK 校验整条轨迹的关节速度、加速度和独立减速度，必要时统一延长
 直线的时间并重新采样；不会对各关节独立裁剪而改变 TCP 路径。
 PP 必须已配置有效的三个关节参数；可选行内关节上限与驱动缓存逐轴取较小值，只限制主机规划。
-CSP 可通过行内参数应用同样的关节约束，不读写 PP 寄存器；为兼容现有调用，不提供任何行内
-关节参数时仍只使用 TCP 规划参数。网页始终显式提供关节上限。
+CSP 可通过行内参数应用同样的关节约束，不写 PP 寄存器。不提供行内关节参数时，
+除 TCP 规划约束外，仍按电机配置限制各轴速度（默认 2.0 rad/s），无须读取 PP 加减速度。
 H75 MoveL 对轨迹点使用更严格的 IK 精度，避免低速相邻 TCP 位移小于常规 0.1 mm 容差时出现
 “角度不变后突然补跳”；普通 MoveP 终点逆解默认精度不变。关节限速无法满足时先拒绝规划，不提交部分目标。时间调整最多重算 8 次，
 单条完整规划容量为 100000 个路点；超出时拒绝请求，避免不连续逆解导致重算分配无限增长。
@@ -114,7 +114,7 @@ arm.move_l(target, current_angles=angles, current_pose=start)
 | `angular_acceleration` | 0.1 | TCP 角加速度，(0, 1.0] rad/s² |
 | `current_angles` | `None` | 起始角度；省略时取缓存 |
 | `current_pose` | `None` | 提供时须同时给出角度；与 FK 不一致时警告并使用 FK |
-| `joint_max_velocity` | `None` | 主机关节速度上限，标量或七轴列表，rad/s；PP 缺省读取驱动缓存 |
+| `joint_max_velocity` | `None` | 主机关节速度上限，标量或七轴列表，rad/s；PP 缺省读取驱动缓存，CSP 无行内关节参数时使用逐轴配置上限 |
 | `joint_acceleration` | `None` | 主机关节加速度上限，rad/s²；显式提供时缺省减速度与其相同 |
 | `joint_deceleration` | `None` | 独立关节减速度上限，rad/s² |
 

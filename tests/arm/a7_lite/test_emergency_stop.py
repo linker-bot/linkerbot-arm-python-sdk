@@ -27,6 +27,7 @@ from linkerbot_arm.arm.common.model import (
     TorqueState,
     VelocityState,
 )
+from linkerbot_arm.exceptions import StateError
 from linkerbot_arm.motion_timer import MotionTimer
 
 
@@ -168,14 +169,12 @@ class TestEmergencyStopPerMode:
         assert kp_u == float_to_uint(MIT_HOLD_KP, 0.0, MIT_KP_MAX, 16)
         assert kd_u == float_to_uint(MIT_HOLD_KD, 0.0, 5.0, 16)
 
-    def test_unset_modes_default_to_pp(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(time, "sleep", lambda _s: None)
+    def test_unset_modes_cannot_send_an_assumed_pp_hold(self) -> None:
         arm, dispatcher, _motors = _make_arm([ControlMode.PP] * 7)
         arm._control_modes = None
 
-        arm.emergency_stop()
+        with pytest.raises(StateError, match="J1.*mode is unknown"):
+            arm.emergency_stop()
 
-        writes = _register_writes(dispatcher.sent)
-        assert len(writes) == 7 and all(reg == 0x7016 for _, reg, _ in writes)
-        assert not any(reg == 0x7017 for _, reg, _ in writes)
-        assert _mit_frames(dispatcher.sent) == []
+        assert arm.is_software_stopped()
+        assert dispatcher.sent == []

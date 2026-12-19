@@ -1,4 +1,4 @@
-"""Unit tests for H75 Weiyi IQ24 motor driver (no hardware)."""
+"""Unit tests for H75 IQ24 motor driver (no hardware)."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def _make_motor(
 
 class TestIq24Codec:
     def test_doc_example_position_5_rev(self) -> None:
-        # Weiyi manual: 5.0 R → 0x05 00 00 00
+        # H75 protocol manual: 5.0 R → 0x05 00 00 00
         assert float_to_iq24_be(5.0) == bytes([0x05, 0x00, 0x00, 0x00])
         assert iq24_be_to_float(bytes([0x05, 0x00, 0x00, 0x00])) == pytest.approx(5.0)
 
@@ -140,13 +140,13 @@ class TestIq24Codec:
 
 
 class TestH75MotorFrames:
-    def test_set_control_mode_pp_is_weiyi_0x06(self) -> None:
+    def test_set_control_mode_pp_uses_0x06(self) -> None:
         motor, dispatcher = _make_motor()
         motor.set_control_mode(ControlMode.PP)
         assert len(dispatcher.sent) == 1
         assert bytes(dispatcher.sent[0].data) == bytes([0x07, 0x06])
 
-    def test_set_control_mode_csp_is_weiyi_0x03(self) -> None:
+    def test_set_control_mode_csp_uses_0x03(self) -> None:
         motor, dispatcher = _make_motor()
         motor.set_control_mode(ControlMode.CSP)
         assert len(dispatcher.sent) == 1
@@ -206,7 +206,7 @@ class TestH75MotorFrames:
 
     def test_set_angle_five_motor_revolutions_matches_manual(self) -> None:
         motor, dispatcher = _make_motor()
-        # Weiyi manual 5.0 R is motor-shaft; joint rad = 5 * 2π / gear
+        # H75 protocol manual 5.0 R is motor-shaft; joint rad = 5 * 2π / gear
         motor.set_angle(5.0 * 2.0 * math.pi / DEFAULT_GEAR_RATIO)
         assert bytes(dispatcher.sent[0].data) == bytes([0x0A, 0x05, 0x00, 0x00, 0x00])
 
@@ -236,7 +236,7 @@ class TestH75MotorFrames:
         assert 0.02 < abs(iq) < 0.03
         assert motor.control_acceleration.acceleration == pytest.approx(0.15, abs=2e-7)
 
-    def test_check_alive_uses_weiyi_handshake_0x00(self) -> None:
+    def test_check_alive_uses_h75_handshake_0x00(self) -> None:
         motor, dispatcher = _make_motor(51)
 
         def _respond_on_send(msg: can.Message) -> None:

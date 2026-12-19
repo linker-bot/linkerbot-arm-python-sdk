@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from linkerbot_arm import A7, P7, A7lite, Pose, StateError, ValidationError
+from linkerbot_arm import A7, P7, A7lite, ControlMode, Pose, StateError, ValidationError
 from linkerbot_arm.arm.common import _stream
 from linkerbot_arm.motion_timer import MotionTimer
 
@@ -16,8 +16,18 @@ from linkerbot_arm.motion_timer import MotionTimer
 def rig(request, monkeypatch, kinetix_module):
     ArmKinetix = kinetix_module.ArmKinetix
     arm = request.param.__new__(request.param)
-    arm._motors = [Mock() for _ in range(7)]
-    arm._control_modes = None
+    arm._motors = [
+        Mock(
+            _id=mid,
+            _enabled=True,
+            _enable_pending=False,
+            _enable_feedback=None,
+            _fault_code=0,
+        )
+        for mid in range(61, 68)
+    ]
+    arm._control_mode = ControlMode.PP
+    arm._control_modes = [ControlMode.PP] * 7 if request.param is A7lite else None
     arm._motion_timer = MotionTimer()
     clock = [0.0]
     events = []

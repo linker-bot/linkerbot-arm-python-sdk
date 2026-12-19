@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 ENV_FLAG = "LINKERBOT_P7_V2_CURRENT_LOOP_PATCH"
 
-# Flash indices → target little-endian Float32 (Motorevo current-loop gains).
+# Flash indices → target little-endian Float32 (P7 V2 current-loop gains).
 _FLASH_ID_KP = 0x0C  # Id Controller Kp
 _FLASH_ID_KI = 0x0D  # Id Controller Ki
 _FLASH_IQ_KP = 0x0E  # Iq Controller Kp
@@ -121,7 +121,7 @@ def _ensure_motor(motor: MotorV2, *, timeout_s: float) -> None:
         ),
     )
 
-    # Motorevo requires Rest during Flash erase/write.
+    # P7 V2 requires Rest during Flash erase/write.
     motor.disable()
 
     for index, payload in _TARGET_BYTES.items():

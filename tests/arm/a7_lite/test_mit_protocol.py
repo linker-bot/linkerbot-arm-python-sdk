@@ -1,4 +1,4 @@
-"""Unit tests for A7 Lite RS00 MIT / 运控 packing (no hardware)."""
+"""Unit tests for A7 Lite extended-frame MIT / 运控 packing (no hardware)."""
 
 from __future__ import annotations
 
@@ -216,6 +216,8 @@ class TestStreamJointTargetsBatchValidate:
         arm._motors = motors
         arm._control_modes = list(modes)
         arm._motion_timer = MotionTimer()
+        for motor in motors:
+            motor._enabled = True
         return arm, dispatcher
 
     def test_invalid_later_mit_sends_nothing_mixed_pp(self) -> None:

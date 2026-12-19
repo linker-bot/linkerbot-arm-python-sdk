@@ -55,7 +55,7 @@ Existing `home(blocking=...)` and `move_j(..., blocking=...)` remain compatible.
 
 ROS 2 publishes when a new complete seven-joint snapshot arrives. A separate monitor reports stale or missing fields; it requests a software stop if enabled. No old samples are republished.
 
-The SDK retains original host reception times, so repeated caches do not refresh age. ROS2 conservatively maps the oldest published field to its timestamp; this is not synchronized hardware sampling time. `get_angles()` / `get_velocities()` / `get_torques()` remain cached array interfaces without freshness guarantees. See [Feedback API](../FEEDBACK.md).
+The SDK snapshot retains the oldest host reception time; rereading the cache does not change it. See the [ROS 2 adapter's feedback documentation](https://github.com/linker-bot/linkerbot-arm-ros2-sdk/blob/main/docs/en/feedback.md) for the message timestamp's clock domain. `get_angles()` / `get_velocities()` / `get_torques()` remain cached array interfaces without freshness guarantees. See [Feedback API](../FEEDBACK.md).
 
 The ROS2 environment script verifies ROS imports, SDK capabilities, and all six URDF FKs without constructing a device or opening CAN:
 

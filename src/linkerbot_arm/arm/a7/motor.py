@@ -27,6 +27,11 @@ from linkerbot_arm.arm.common.model import (
     VelocityState,
 )
 from linkerbot_arm.comm import CANMessageDispatcher
+from linkerbot_arm.enable_state import (
+    JointEnableState,
+    _enable_wait_lock,
+    _MotorEnableFeedback,
+)
 from linkerbot_arm.exceptions import StateError, TimeoutError
 from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.periodic import PeriodicTask, scheduler_for
@@ -52,6 +57,7 @@ class InternalSensorType(IntEnum):
     VELOCITY_KP = 0x17
     VELOCITY_KI = 0x18
     HANDSHAKE = 0x01
+    R_VERSION = HANDSHAKE
     CONTROL_MODE = 0x55
 
 
@@ -70,7 +76,7 @@ _CONTROL_MODE_MAP = {
 }
 
 
-class A7Motor:
+class A7Motor(_MotorEnableFeedback):
     def __init__(self, id: int, dispatcher: CANMessageDispatcher) -> None:
         self._feedback = JointFeedback()
         self._snapshot_received = None
@@ -82,6 +88,8 @@ class A7Motor:
         self._adaptive_hold_ready = False
         self._position_hold_mode = False
         self._id = id
+        self._enable_query_lock = threading.Lock()
+        self._init_enable_feedback()
         self._dispatcher = dispatcher
         # Serialize lifecycle sends through their cache update. Receipt waiters
         # can wake in any order even though physical frames use one FIFO.
@@ -94,7 +102,7 @@ class A7Motor:
         self._temperature: TemperatureState
 
         # Control state (read at init, updated on set)
-        self._enabled: bool
+        self._enabled: bool | None
         self._control_angle: AngleState
         self._control_velocity: VelocityState
         self._control_acceleration: AccelerationState
@@ -142,6 +150,8 @@ class A7Motor:
 
     @property
     def enabled(self) -> bool:
+        if self._enabled is None:
+            raise StateError(f"Motor {self._id} enable state is unknown")
         return self._enabled
 
     @property
@@ -267,6 +277,15 @@ class A7Motor:
                         self._torque = TorqueState(torque=value, timestamp=now)
             if not finite:
                 return
+        if cmd == InternalSensorType.ENABLED:
+            self._publish_enable_feedback(
+                JointEnableState(
+                    self._id,
+                    bool(msg.data[1]) if msg.data[1] in (0, 1) else None,
+                    feedback_received_at(),
+                    error=None if msg.data[1] in (0, 1) else "Invalid enable state",
+                )
+            )
         with self._read_relays_lock:
             relay = self._read_relays.get(cmd)
         if relay is not None:
@@ -296,6 +315,19 @@ class A7Motor:
         self._send_checked(bytes([0x07, mode_byte]))
         self._position_hold_mode = mode == ControlMode.PP
 
+    def _query_enable_state(self, timeout_s: float = 1.0) -> JointEnableState:
+        with _enable_wait_lock(self._enable_query_lock):
+            after = time.monotonic()
+            value = self._read_register(InternalSensorType.ENABLED, timeout_s)[0]
+            if value not in (0, 1):
+                raise StateError(
+                    f"Motor {self._id} returned invalid enable state {value}"
+                )
+            sample = self._enable_feedback
+            if sample is None or sample.received_at < after:
+                raise StateError(f"Motor {self._id} has no fresh enable feedback")
+            return sample
+
     def enable(self) -> None:
         with self._lifecycle_lock:
             lock = (
@@ -305,7 +337,8 @@ class A7Motor:
             )
             with lock:
                 self._adaptive_hold_ready = False
-            self._send_checked(bytes([0x2A, 0x01]))
+            with self._enable_command(True):
+                self._send_checked(bytes([0x2A, 0x01]))
             with lock:
                 self._enabled = True
                 self._adaptive_hold_ready = self._position_hold_mode
@@ -321,7 +354,8 @@ class A7Motor:
                 # Pause admission before waiting for the FIFO stop frame. A
                 # failed/late stop must not resume background target sends.
                 self._adaptive_hold_ready = False
-            self._send_checked(bytes([0x2A, 0x00]))
+            with self._enable_command(False):
+                self._send_checked(bytes([0x2A, 0x00]))
             self._enabled = False
 
     def calibrate_zero(self) -> None:
@@ -467,6 +501,19 @@ class A7Motor:
             )
         )
 
+    def read_version(self, timeout_s: float = 1.0) -> dict[str, str]:
+        """Read firmware and hardware versions for A7 and P7 J1–J5 as ``major.minor`` strings."""
+        data = self._read_register(InternalSensorType.R_VERSION, timeout_s)
+        if len(data) < 4:
+            raise StateError(
+                f"motor {self._id} R_VERSION reply too short ({len(data)} bytes)"
+            )
+        sw_major, sw_minor, hw_major, hw_minor = data[:4]
+        return {
+            "firmware_version": f"{sw_major}.{sw_minor}",
+            "hardware_version": f"{hw_major}.{hw_minor}",
+        }
+
     def check_alive(self, timeout_s: float = 0.02) -> bool:
         try:
             self._read_register(InternalSensorType.HANDSHAKE, timeout_s)
@@ -524,7 +571,13 @@ class A7Motor:
             relay = self._get_relay(_COMBINED_POLL)
             warned = False
 
-            def begin_combined(notify):
+            message = can.Message(
+                arbitration_id=self._id,
+                data=_ZERO_CURRENT_REFERENCE,
+                is_extended_id=False,
+            )
+
+            def begin_combined(notify, deadline=None):
                 nonlocal warned
                 received = self._packed_received_at
                 if (
@@ -536,22 +589,28 @@ class A7Motor:
                         warned = True
                 else:
                     warned = False
-                if slots is not None and slots.covers_query(self):
-                    return None
-                if slots is not None and slots.scheduled(self):
-                    # The phased position frame only covers its own axis slot.
+                if deadline is None:
                     return self._begin_poll(
-                        relay,
-                        _COMBINED_POLL,
-                        combined_interval_s,
-                        notify,
-                        reuse_control=False,
+                        relay, _COMBINED_POLL, combined_interval_s, notify
                     )
-                return self._begin_poll(
-                    relay, _COMBINED_POLL, combined_interval_s, notify
+                last_control = self._control_reply_received_at
+                if (
+                    not slots.scheduled(self)
+                    and last_control is not None
+                    and time.monotonic() - last_control < combined_interval_s
+                ):
+                    return None
+                # The RX decoder accepts a valid combined reply independently
+                # of a relay. A lost reply cannot consume the next axis slot.
+                return self._dispatcher._submit_target_frames(
+                    (message,), deadline_at_s=deadline
                 )
 
-            task = PeriodicTask(combined_interval_s, begin_combined)
+            task = (
+                slots.query_task(self, begin_combined)
+                if slots is not None
+                else PeriodicTask(combined_interval_s, begin_combined)
+            )
             self._probe_current_feedback()
             tasks.append(task)
         self._stop_event.clear()
@@ -567,12 +626,8 @@ class A7Motor:
         }
         joint_index = self._id % 10 - 1
         joint_phase = joint_index / 21.0 if 0 <= joint_index < 7 else 0.0
-        if combined_interval_s is not None:
-            tasks[0].next_due = (
-                slots.phase_for(self)
-                if slots is not None
-                else epoch + combined_interval_s * (3.0 * joint_phase)
-            )
+        if combined_interval_s is not None and slots is None:
+            tasks[0].next_due = epoch + combined_interval_s * (3.0 * joint_phase)
         for sensor_type, interval_s in intervals.items():
             if combined_interval_s is not None and sensor_type in phases:
                 continue

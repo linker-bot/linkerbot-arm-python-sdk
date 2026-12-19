@@ -33,10 +33,20 @@ from linkerbot_arm.arm.common.model import (
     VelocityState,
 )
 from linkerbot_arm.comm import CANMessageDispatcher
+from linkerbot_arm.enable_state import (
+    JointEnableState,
+    _enable_sleep,
+    _enable_wait_lock,
+    _MotorEnableFeedback,
+)
+from linkerbot_arm.exceptions import StateError
+from linkerbot_arm.exceptions import TimeoutError as ArmTimeoutError
 from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.relay import DataRelay
 
 _MASTER_ID = 0xFD
+_REPORT_OFF = bytes.fromhex("0102030405060000")
+_APP_CODE_VERSION_INDEX = 0x1003
 
 
 class CommType(int, Enum):
@@ -55,7 +65,7 @@ class CommType(int, Enum):
 def float_to_uint(x: float, x_min: float, x_max: float, bits: int) -> int:
     """Quantize ``x`` into an unsigned integer in ``[0, 2**bits - 1]``.
 
-    Matches the RS00 manual ``float_to_uint`` helper used for MIT packing.
+    Matches the A7 Lite protocol manual ``float_to_uint`` helper used for MIT packing.
     """
     if x > x_max:
         x = x_max
@@ -65,7 +75,7 @@ def float_to_uint(x: float, x_min: float, x_max: float, bits: int) -> int:
     return int((x - x_min) * ((1 << bits) - 1) / span)
 
 
-class A7liteMotor:
+class A7liteMotor(_MotorEnableFeedback):
     _CONTROL_MODE_MAP = {
         ControlMode.PP: 0x01,
         ControlMode.MIT: 0x00,
@@ -76,7 +86,10 @@ class A7liteMotor:
         self._feedback = JointFeedback()
         self._snapshot_received = None
         self._type2_sample: tuple[int, float | None] = (0, None)
+        self._drive_status: tuple[float, int, int] | None = None
         self._id = id
+        self._enable_query_lock = threading.Lock()
+        self._init_enable_feedback()
         self._dispatcher = dispatcher
         self._angle: AngleState
         self._control_angle: AngleState
@@ -188,11 +201,85 @@ class A7liteMotor:
     def set_control_mode(self, mode: ControlMode) -> None:
         self._write_register_u32(0x7005, self._CONTROL_MODE_MAP[mode])
 
+    def _read_run_mode(self) -> int:
+        try:
+            return self._read_register(0x7005, timeout_s=0.1)[0]
+        except TimeoutError as error:
+            raise ArmTimeoutError(
+                f"Motor {self._id} run_mode read timed out"
+            ) from error
+
+    def _query_drive_state(self, timeout_s: float = 0.1) -> tuple[bool, int]:
+        """Read a new status using the same report-OFF request as polling."""
+        after = time.monotonic()
+        self._send_checked(CommType.Type24, _REPORT_OFF)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            sample = self._drive_status
+            if sample is not None and sample[0] >= after:
+                _, state, fault = sample
+                if state not in (0, 2):
+                    raise StateError(
+                        f"Motor {self._id} drive state {state} is not stopped or enabled"
+                    )
+                return state == 2, fault
+            if time.monotonic() >= deadline:
+                raise ArmTimeoutError(f"Motor {self._id} drive state read timed out")
+            _enable_sleep(0.001)
+
+    def _query_enable_state(self, timeout_s: float = 1.0) -> JointEnableState:
+        # Observing enable must never change the active-report configuration.
+        # Use a fresh report from the existing stream or wait for its next frame.
+        deadline = time.monotonic() + timeout_s
+        while True:
+            sample = self._enable_feedback
+            if sample is not None:
+                if sample.is_fresh():
+                    return sample
+                if (
+                    sample.enabled is None
+                    and time.monotonic() - sample.received_at <= 0.5
+                ):
+                    return sample
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ArmTimeoutError(f"Motor {self._id} has no current enable report")
+            _enable_sleep(min(0.001, remaining))
+
+    def _query_enable_after_command(self, timeout_s: float) -> JointEnableState:
+        with _enable_wait_lock(self._enable_query_lock):
+            after = time.monotonic()
+            self._query_drive_state(timeout_s)
+            sample = self._enable_feedback
+            if sample is None or sample.received_at < after:
+                raise StateError(f"Motor {self._id} has no fresh enable feedback")
+            return sample
+
+    def _confirm_drive_state(self, enabled: bool, *, fault_free: bool = False) -> None:
+        # Type2 frames aren't tagged with their originating request. If a
+        # queued poll observed the transition too early, re-read once without
+        # repeating the actuator command.
+        for attempt in range(2):
+            try:
+                actual, fault = self._query_drive_state()
+            except ArmTimeoutError:
+                if attempt == 0:
+                    continue
+                raise
+            if actual == enabled and (not fault_free or not fault):
+                return
+        expected = "enabled" if enabled else "stopped"
+        raise StateError(
+            f"Motor {self._id} did not confirm {expected} (fault 0x{fault:02X})"
+        )
+
     def enable(self) -> None:
-        self._send_checked(CommType.Type3, bytes(8))
+        with self._enable_command(True):
+            self._send_checked(CommType.Type3, bytes(8))
 
     def disable(self) -> None:
-        self._send_checked(CommType.Type4, bytes(8))
+        with self._enable_command(False):
+            self._send_checked(CommType.Type4, bytes(8))
         self._enabled = False
 
     def calibrate_zero(self) -> None:
@@ -201,7 +288,8 @@ class A7liteMotor:
         time.sleep(0.001)
 
     def reset_error(self) -> None:
-        self._send_checked(CommType.Type4, b"\x01" + bytes(7))
+        with self._enable_command(False):
+            self._send_checked(CommType.Type4, b"\x01" + bytes(7))
 
     def set_angle(self, angle: float) -> None:
         submit_targets((self._prepare_angle(angle),), enforce_age=False)
@@ -221,7 +309,7 @@ class A7liteMotor:
         )
 
     def set_limit_spd(self, limit_spd: float) -> None:
-        """CSP velocity limit (RS00 ``0x7017``), rad/s."""
+        """CSP velocity limit (``0x7017``), rad/s."""
         self._write_register_float(0x7017, limit_spd)
         self._limit_spd = limit_spd
 
@@ -243,7 +331,7 @@ class A7liteMotor:
         kd: float,
         torque: float = 0.0,
     ) -> None:
-        """Send one RS00 private-protocol MIT / 运控 command (comm type 1).
+        """Send one A7 Lite extended-frame MIT / 运控 command (comm type 1).
 
         Control law: ``t_ref = kd*(v_des-v) + kp*(p_des-p) + t_ff``.
 
@@ -336,6 +424,19 @@ class A7liteMotor:
     def _save_params(self) -> None:
         self._send_checked(CommType.Type22, b"\x01\x02\x03\x04\x05\x06\x07\x08")
 
+    def read_version(self, timeout_s: float = 1.0) -> dict[str, str | None]:
+        """Read A7 Lite AppCodeVersion (Type17, index ``0x1003``) as ``a.b.c.d``."""
+        data = self._read_register(_APP_CODE_VERSION_INDEX, timeout_s)
+        if len(data) < 4:
+            raise StateError(
+                f"motor {self._id} AppCodeVersion reply too short ({len(data)} bytes)"
+            )
+        a, b, c, d = data[:4]
+        return {
+            "firmware_version": f"{a}.{b}.{c}.{d}",
+            "hardware_version": None,
+        }
+
     def check_alive(self, timeout_s: float = 0.02) -> bool:
         """Check if the motor responds on the CAN bus."""
         try:
@@ -392,7 +493,8 @@ class A7liteMotor:
         if comm_type == CommType.Type2 and (arb_id & 0xFF) != _MASTER_ID:
             return
 
-        self._enabled = ((arb_id >> 22) & 3) == 2
+        state = (arb_id >> 22) & 3
+        self._enabled = state == 2
         self._fault_code = (arb_id >> 16) & 63
         received = feedback_received_at()
         now = time.time()
@@ -419,3 +521,14 @@ class A7liteMotor:
         if comm_type == CommType.Type2:
             # Publish the sequence and receive time together for the poll worker.
             self._type2_sample = (self._type2_sample[0] + 1, received)
+        if (arb_id & 0xFF) == _MASTER_ID:
+            self._publish_enable_feedback(
+                JointEnableState(
+                    self._id,
+                    state == 2 if state in (0, 2) else None,
+                    received,
+                    self._fault_code,
+                    None if state in (0, 2) else f"Unsupported drive state {state}",
+                )
+            )
+            self._drive_status = (received, state, self._fault_code)

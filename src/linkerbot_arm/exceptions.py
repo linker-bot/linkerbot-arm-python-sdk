@@ -33,9 +33,17 @@ class CANError(LinkerbotError, _errors.TransportError):
     """Raised for CAN communication errors at the arm boundary."""
 
 
+class _CheckedSendTimeout(TimeoutError):
+    """A CAN write timed out, distinct from waiting for a device reply."""
+
+
 class ValidationError(LinkerbotError, _errors.ValidationError):
     """Raised when arm input validation fails."""
 
 
 class StateError(LinkerbotError, _errors.DeviceStateError):
     """Raised when the arm is not in a state allowing the operation."""
+
+
+class _EnableRollbackUnconfirmed(StateError):
+    """An enable was attempted and at least one rollback could not be verified."""

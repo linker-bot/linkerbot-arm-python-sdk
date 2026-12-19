@@ -60,8 +60,13 @@ with A7(side="left", interface_name="can0") as arm:
 
 Replace `A7` with `A7lite`, `P7` or `H75` for other models, and use `side="right"` for a right arm.
 Construction opens CAN, checks the motors and reads their initial state. The context manager closes the connection.
-P7 also checks the PTM mode of joints 6 and 7. When necessary it enters Rest,
-writes and saves the Flash mode, then verifies the readback; an existing PTM configuration skips writes.
+P7 provides seven-axis joint position control. J1–J5 use Profile Position (PP).
+J6–J7 use P-T-M internally to track position targets, with torque feedforward set to 0 N·m by default.
+`get_torques()` returns drive-reported joint torque in N·m. The arm SDK does not expose joint torque control
+or end-effector force control.
+
+When creating a P7 instance, the SDK checks the P-T-M mode of J6–J7. If it needs to change the mode,
+it enters Rest, writes and saves the Flash mode, then verifies the readback.
 Set velocity and acceleration explicitly before moving. See the [P7 reference](docs/zh/src/reference/p7/README.md).
 
 `set_angles()` submits a seven-joint target without SDK trajectory planning.

@@ -12,6 +12,7 @@ import pytest
 from linkerbot_arm import (
     A7lite,
     ControlMode,
+    JointEnableState,
     JointFeedback,
     Pose,
     StateError,
@@ -95,7 +96,9 @@ def test_line_validates_all_waypoints_before_one_is_sent(arm):
     assert points(arm)[-1] == pytest.approx([0.00002] * 7)
 
 
-def test_stop_while_ik_is_active_blocks_external_targets_and_late_results(arm):
+def test_stop_while_ik_is_active_blocks_external_targets_and_late_results(
+    arm, monkeypatch
+):
     entered, release = threading.Event(), threading.Event()
 
     def inverse(*a, **kw):
@@ -109,7 +112,10 @@ def test_stop_while_ik_is_active_blocks_external_targets_and_late_results(arm):
         assert entered.wait(1)
         with pytest.raises(StateError, match="external"):
             arm.set_csp_angles([0.01] * 7)
-        with pytest.raises(StateError, match="during an SDK motion"):
+        for motor in arm._motors:
+            monkeypatch.setattr(motor, "_query_drive_state", lambda: (True, 0))
+            monkeypatch.setattr(motor, "_read_run_mode", lambda: 5)
+        with pytest.raises(StateError, match="before changing control modes"):
             arm.set_control_mode(ControlMode.PP)
         with pytest.raises(StateError, match="during an SDK motion"):
             arm.set_joint_limits([(-1, 1)] * 7)
@@ -160,7 +166,7 @@ def test_new_feedback_is_checked_before_first_csp_target(arm, method, change):
         match={
             "stale": "fresh complete",
             "moved": "does not match measured",
-            "fault": "disabled or faulted",
+            "fault": "has a fault",
         }[change],
     ):
         getattr(arm, method)(GOAL)
@@ -172,10 +178,23 @@ def test_enable_replaces_cancelled_target_before_next_csp_move(arm, monkeypatch)
     arm._can_dispatcher = bus
     for motor in arm._motors:
         motor._dispatcher = bus
-        monkeypatch.setattr(motor, "disable", lambda: None)
-        monkeypatch.setattr(motor, "set_control_mode", lambda mode: None)
-        monkeypatch.setattr(motor, "enable", lambda: None)
-    monkeypatch.setattr(arm, "reset_error", lambda: None)
+        monkeypatch.setattr(
+            motor, "disable", lambda motor=motor: setattr(motor, "_enabled", False)
+        )
+        monkeypatch.setattr(motor, "_read_run_mode", lambda: 5)
+        monkeypatch.setattr(
+            motor, "enable", lambda motor=motor: setattr(motor, "_enabled", True)
+        )
+        monkeypatch.setattr(
+            motor, "_query_drive_state", lambda motor=motor: (motor._enabled, 0)
+        )
+        monkeypatch.setattr(
+            motor,
+            "_query_enable_after_command",
+            lambda timeout_s, motor=motor: JointEnableState(
+                motor._id, motor._enabled, time.monotonic(), 0
+            ),
+        )
 
     try:
         bus.send(can.Message(arbitration_id=51, data=b"block"))

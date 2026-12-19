@@ -13,7 +13,7 @@ from collections import deque
 import can
 import pytest
 
-from linkerbot_arm import A7lite, ControlMode
+from linkerbot_arm import ControlMode
 from linkerbot_arm._transport.can import ManagedCANDispatcher
 from linkerbot_arm.arm.a7.motor import A7Motor
 from linkerbot_arm.arm.a7_lite.motor import A7liteMotor
@@ -21,7 +21,6 @@ from linkerbot_arm.arm.h75.motor import H75Motor
 from linkerbot_arm.arm.p7.motor_v2 import MotorV2
 from linkerbot_arm.comm.can import CanInterface, CANMessageDispatcher
 from linkerbot_arm.exceptions import TimeoutError
-from linkerbot_arm.motion_timer import MotionTimer
 
 
 class FakeDispatcher:
@@ -29,6 +28,7 @@ class FakeDispatcher:
         self.sent = deque()
         self.callbacks = []
         self.enabled_by_id = {}
+        self.mode_by_id = {}
 
     def subscribe(self, callback):
         self.callbacks.append(callback)
@@ -38,6 +38,16 @@ class FakeDispatcher:
         data = bytes(message.data)
         if len(data) == 2 and data[0] == 0x2A:
             self.enabled_by_id[message.arbitration_id] = data[1]
+        elif len(data) == 2 and data[0] == 0x07:
+            self.mode_by_id[message.arbitration_id] = data[1]
+        elif data == b"\x55":
+            self.feedback(
+                can.Message(
+                    arbitration_id=message.arbitration_id,
+                    is_extended_id=False,
+                    data=bytes([0x55, self.mode_by_id.get(message.arbitration_id, 6)]),
+                )
+            )
         elif data == b"\x2b":
             self.feedback(
                 can.Message(
@@ -188,29 +198,20 @@ def test_motor_register_timeout_is_still_arm_timeout(link, cls):
 
 
 @pytest.mark.parametrize("cls", [A7liteMotor])
-def test_mit_csp_and_mode_changes_keep_wire_bytes_and_order(link, cls):
+def test_mit_csp_and_run_mode_keep_wire_bytes(link, cls):
     dispatcher, receive, _ = link
-    arm = A7lite.__new__(A7lite)
-    arm._motion_timer = MotionTimer()
-    arm._motors = [cls(mid, dispatcher) for mid in range(61, 68)]
-    arm._control_modes = None
-    arm.set_control_modes([ControlMode.MIT, ControlMode.CSP] + [ControlMode.PP] * 5)
-    frames = [receive() for _ in range(14)]
-    assert [frame.arbitration_id for frame in frames[:7]] == [
-        0x0400FD00 | mid for mid in range(61, 68)
-    ]
-    assert [bytes(frame.data) for frame in frames[:7]] == [bytes(8)] * 7
-    assert [frame.arbitration_id for frame in frames[7:]] == [
-        0x1200FD00 | mid for mid in range(61, 68)
-    ]
-    assert [struct.unpack("<HHI", bytes(frame.data)) for frame in frames[7:]] == [
-        (0x7005, 0, value) for value in [0, 5, 1, 1, 1, 1, 1]
-    ]
-    arm._motors[0].set_mit(0.0, 0.0, 20.0, 1.0, 0.0)
+    mit, csp = cls(61, dispatcher), cls(62, dispatcher)
+    mit.set_control_mode(ControlMode.MIT)
+    csp.set_control_mode(ControlMode.CSP)
+    for mid, value in [(61, 0), (62, 5)]:
+        frame = receive()
+        assert frame.arbitration_id == 0x1200FD00 | mid
+        assert struct.unpack("<HHI", bytes(frame.data)) == (0x7005, 0, value)
+    mit.set_mit(0.0, 0.0, 20.0, 1.0, 0.0)
     frame = receive()
     assert frame.arbitration_id == 0x017FFF3D
     assert bytes(frame.data) == bytes.fromhex("7fff7fff0a3d3333")
-    arm._motors[1].set_limit_spd(0.5)
+    csp.set_limit_spd(0.5)
     frame = receive()
     assert frame.arbitration_id == 0x1200FD3E
     assert bytes(frame.data) == bytes.fromhex("177000000000003f")

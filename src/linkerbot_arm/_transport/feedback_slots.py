@@ -4,15 +4,16 @@ import math
 import threading
 import time
 from concurrent.futures import Future
-from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 
-from linkerbot_transport import SendOutcome, SendResult
+from linkerbot_transport import SendOutcome, SendReceipt, SendResult
+from linkerbot_transport.errors import QueueFullError
+from linkerbot_transport.errors import TimeoutError as TransportTimeoutError
 
 from linkerbot_arm.exceptions import CANError, StateError, TimeoutError
 from linkerbot_arm.periodic import PeriodicTask, scheduler_for
 
-_CONTROL_WINDOW_S = 0.01
+_INITIAL_CONTROL_PERIOD_S = 0.01
 
 
 class _PositionReceipt(Future):
@@ -34,7 +35,15 @@ class _PositionReceipt(Future):
     def outcome(self):
         if not self.done():
             return None
-        return SendOutcome.FAILED if self.exception() else SendOutcome.DISPATCHED
+        return SendOutcome.FAILED if self.exception() else self.result().outcome
+
+    def supersede(self):
+        # Only a target with zero admitted frames may be replaced.
+        self.set_result(
+            SendResult(
+                SendOutcome.SUPERSEDED, 0, self.accepted_at_s, None, time.monotonic()
+            )
+        )
 
     def begin_send(self):
         with self._lock:
@@ -100,69 +109,42 @@ class _PositionReceipt(Future):
 @dataclass
 class _PositionPlan:
     slots: dict
-    deadline: float
-    max_pending_age_s: float | None
+    budget: float | None
     receipt: _PositionReceipt
-    admission: Future = field(default_factory=Future)
     children: list = field(default_factory=list)
 
 
 class FeedbackSlots:
-    """Prevalidate an arm target; send one position frame per assigned axis slot.
-
-    A7/P7/Lite position frames can supply the sample for their axis slot.
-    H75 uses separate position slots between its complete-state queries.
-    """
+    """One phase grid per arm; a slot selects a target or a complete read."""
 
     def __init__(self, dispatcher, interval_s, motors, *, layout="shared"):
         self.dispatcher = dispatcher
         self.interval_s = interval_s
         self.epoch = time.monotonic()
         self._lock = threading.RLock()
-        self._pending = None
         self._active = False
-        self._covered_until = {}
+        self._pending = None
+        self._waiting = None
+        self._last_submit = None
         self._slotted_receipts = {}
-        self._layout = layout
+        self._separate = layout == "separate"
         self._motors = tuple(motors)
-        count = len(self._motors)
-        split_wrist = layout == "p7" and count == 7 and interval_s <= 0.002
-        indices = (5, 0, 1, 2, 6, 3, 4) if split_wrist else range(count)
-        self._axes = {
-            id(self._motors[index]): rank for rank, index in enumerate(indices)
-        }
-        # Reproduce the 500 Hz script's split wrist lanes. At 400 Hz the
-        # earlier script places every control in the same feedback round.
-        rounds = max(1, round(_CONTROL_WINDOW_S / interval_s))
-        if layout == "separate":
-            self._position_offsets = [
-                (rank * rounds + 0.5) * interval_s / count for rank in range(count)
-            ]
-        else:
-            self._position_offsets = [
-                rank * interval_s / count
-                + ((rank % rounds) * interval_s if split_wrist else 0.0)
-                for rank in range(count)
-            ]
+        self._axes = {id(motor): rank for rank, motor in enumerate(self._motors)}
+        self._spacing = interval_s / len(self._motors)
 
     def start(self):
-        tasks = []
-        for motor in sorted(self._motors, key=lambda m: self._axes[id(m)]):
-            key = id(motor)
-            task = PeriodicTask(
-                self.interval_s,
-                lambda _, key=key: self._dispatch_position(key),
-                ready=lambda key=key: self._awaits_axis(key),
-            )
-            task.next_due = self.epoch + self._position_offsets[self._axes[key]]
-            tasks.append(task)
-        self._active = True
         self._scheduler = scheduler_for(self.dispatcher)
-        try:
-            self._scheduler.replace(self, tasks)
-        except BaseException:
-            self._active = False
-            raise
+        self._active = True
+        if self._separate:
+            tasks = [
+                self._task(rank, None, half_step=True)
+                for rank in range(len(self._motors))
+            ]
+            try:
+                self._scheduler.replace(self, tasks)
+            except BaseException:
+                self._active = False
+                raise
         self.dispatcher._feedback_slots = self
 
     def close(self):
@@ -170,7 +152,7 @@ class FeedbackSlots:
         with dispatcher._target_lock:
             with self._lock:
                 self._active = False
-            self.cancel_pending()
+            self.cancel_pending(cancel_queued=True)
             queued = [r for r in self._slotted_receipts.values() if not r.done()]
             if queued:
                 dispatcher._cancel_scheduled_frames(
@@ -178,31 +160,22 @@ class FeedbackSlots:
                 )
             if getattr(dispatcher, "_feedback_slots", None) is self:
                 dispatcher._feedback_slots = None
-        self._scheduler.remove(self)
+        if self._separate:
+            self._scheduler.remove(self)
 
     def cancel_pending(self, error=None, *, cancel_queued=False):
+        error = error or StateError("Scheduled position target cancelled")
         with self._lock:
-            plan, self._pending = self._pending, None
-        if plan is not None:
-            error = error or StateError("Scheduled position target cancelled")
-            plan.receipt.seal(error)
-            plan.admission.set_exception(error)
-            if cancel_queued and plan.children:
-                self.dispatcher._cancel_scheduled_frames(plan.children, error)
-
-    def _awaits_axis(self, key):
-        plan = self._pending
-        return plan is not None and key in plan.slots
-
-    def phase(self, axis):
-        # Lite registers its query callbacks in public joint order.
-        return self.phase_for(self._motors[axis])
+            plans = self._pending, self._waiting
+            self._pending = self._waiting = self._last_submit = None
+        for plan in plans:
+            if plan is not None:
+                plan.receipt.seal(error)
+                if cancel_queued and plan.children:
+                    self.dispatcher._cancel_scheduled_frames(plan.children, error)
 
     def phase_for(self, motor):
-        return self.epoch + self._axes[id(motor)] * self.interval_s / len(self._axes)
-
-    def covers_query(self, motor):
-        return time.monotonic() < self._covered_until.get(id(motor), 0.0)
+        return self.epoch + self._axes[id(motor)] * self._spacing
 
     def scheduled(self, motor):
         receipt = self._slotted_receipts.get(id(motor))
@@ -210,108 +183,167 @@ class FeedbackSlots:
             receipt is not None and getattr(motor, "_target_receipt", None) is receipt
         )
 
+    def query_task(self, motor, read):
+        rank = self._axes[id(motor)]
+        # H75 has a separate control lane; its position frame cannot replace
+        # the 0x94 state request.
+        return self._task(rank, read)
+
+    def _task(self, rank, read, *, half_step=False):
+        offset = 0.5 if half_step else 0.0
+        pending_read = None
+
+        def tick(notify, due):
+            nonlocal pending_read
+            if not self._active:
+                return None
+            if half_step or not self._separate:
+                slot = round((due - self.epoch) / self._spacing - offset)
+                if self._dispatch_position(slot, due):
+                    return None
+            if read is None or (pending_read is not None and not pending_read.done()):
+                return None
+            try:
+                receipt = read(notify, due + self.interval_s)
+            except (QueueFullError, TransportTimeoutError):
+                # No room for this read within the slot; its successor stays
+                # on the grid. Stale feedback is reported by the model.
+                return None
+            pending_read = receipt if isinstance(receipt, SendReceipt) else None
+            return receipt
+
+        task = PeriodicTask(
+            self.interval_s,
+            tick,
+            clocked=True,
+            ready=(lambda: self._pending is not None) if half_step else None,
+        )
+        task.next_due = self.epoch + (rank + offset) * self._spacing
+        return task
+
     def submit(self, targets):
         dispatcher = self.dispatcher
         with dispatcher._target_lock, self._lock:
             if not self._active or dispatcher._motion_paused:
                 raise StateError("Position scheduling is stopped")
-            if self._pending is not None:
-                raise StateError(
-                    "A position target is already waiting for its axis slots"
-                )
             now = time.monotonic()
-            offsets = {
-                id(target.motor): (
-                    self._position_offsets[self._axes[id(target.motor)]],
-                    target,
-                )
-                for target in targets
-            }
-            first_offset = min(offset for offset, _ in offsets.values())
-            first = self.epoch + first_offset
-            round_start = (
-                self.epoch
-                + max(0, math.ceil((now - first) / self.interval_s)) * self.interval_s
-            )
-            slots = {
-                key: (round_start + offset, target)
-                for key, (offset, target) in offsets.items()
-            }
-            last_due = max(due for due, _ in slots.values())
+            in_progress = self._pending is not None and bool(self._pending.children)
             budget = dispatcher._max_target_age_s
-            deadline = last_due + self.interval_s
-            if budget is not None:
-                deadline = min(deadline, now + budget)
-            if deadline <= last_due:
+            # When a group has begun, admit a whole successor without
+            # replacing its unsent axes. The queue holds at most one successor.
+            earliest = now
+            if in_progress:
+                last_due = max(due for due, _ in self._pending.slots.values())
+                earliest = max(earliest, math.nextafter(last_due, math.inf))
+            offset = self._spacing / 2 if self._separate else 0.0
+            first = self.epoch + offset
+            count = len(self._motors)
+            if self._separate:
+                start = max(0, math.ceil((earliest - first) / self._spacing))
+            else:
+                start = max(0, math.ceil((earliest - first) / self.interval_s)) * count
+            if self._pending is not None and not in_progress:
+                pending_slot = min(self._pending.slots)
+                pending_due, _ = self._pending.slots[pending_slot]
+                if now < pending_due:
+                    # Replace the values, not their reserved start time.
+                    start = pending_slot
+            window_slots = count
+            if self._separate:
+                # Keep historical C100 midpoints; adapt the spread to a
+                # faster caller at half-slot resolution. Rounding each axis
+                # to a whole query round can cap C150 at 133 Hz with F400.
+                period = _INITIAL_CONTROL_PERIOD_S
+                if self._last_submit is not None:
+                    period = min(period, now - self._last_submit)
+                window_slots = max(count, round(period / self._spacing))
+            slots = {}
+            for target in targets:
+                slot = start + round(
+                    self._axes[id(target.motor)] * window_slots / count
+                )
+                slots[slot] = (first + slot * self._spacing, target)
+            receipt = _PositionReceipt(len(slots))
+            if budget is not None and max(due for due, _ in slots.values()) >= (
+                receipt.accepted_at_s + budget
+            ):
                 raise TimeoutError(
                     "Position target age budget cannot reach all axis slots"
                 )
-            plan = _PositionPlan(slots, deadline, budget, _PositionReceipt(len(slots)))
-            dispatcher._last_target_receipt = plan.receipt
-            self._pending = plan
+            plan = _PositionPlan(slots, budget, receipt)
+            if in_progress:
+                if self._waiting is not None:
+                    self._waiting.receipt.supersede()
+                self._waiting = plan
+            else:
+                if self._pending is not None:
+                    self._pending.receipt.supersede()
+                self._pending = plan
+            dispatcher._last_target_receipt = receipt
+            self._last_submit = now
         self._scheduler.wake()
-        try:
-            plan.admission.result(timeout=max(0.0, deadline - time.monotonic()))
-        except BaseException as error:
-            with dispatcher._target_lock:
-                if self._pending is plan:
-                    if isinstance(error, FutureTimeout):
-                        error = TimeoutError("Position target missed its axis slots")
-                    self.cancel_pending(error, cancel_queued=True)
-                    raise error
-            if isinstance(error, FutureTimeout):
-                # Admission may have finished while the wait was timing out.
-                plan.admission.result()
-                return
-            raise
 
-    def _dispatch_position(self, key):
+    def _finish(self, plan, error=None):
+        self._pending, self._waiting = self._waiting, None
+        plan.receipt.seal(error)
+        if error is not None and plan.children:
+            self.dispatcher._cancel_scheduled_frames(plan.children, error)
+
+    def _dispatch_position(self, slot, due):
         dispatcher = self.dispatcher
-        # Periodic callbacks must not wait for a lifecycle operation holding
-        # the target lock and removing this scheduler owner.
+        # Never wait behind stop/close while running on the periodic worker.
         if self._pending is None or not dispatcher._target_lock.acquire(False):
-            return
+            return False
         try:
             with self._lock:
-                plan = self._pending
-                if not self._active or plan is None or key not in plan.slots:
-                    return
-                due, target = plan.slots[key]
+                if not self._active or self._pending is None:
+                    return False
                 now = time.monotonic()
-                if now < due - math.ulp(now):
-                    return
-                expires = min(plan.deadline, due + self.interval_s)
+                plan = self._pending
+                earliest_slot = min(plan.slots)
+                first_due, _ = plan.slots[earliest_slot]
+                expires = first_due + self.interval_s
+                if plan.budget is not None:
+                    expires = min(expires, plan.receipt.accepted_at_s + plan.budget)
                 error = plan.receipt.failure()
-            if error is not None or now >= expires:
-                self.cancel_pending(
-                    error or TimeoutError("Position target missed its axis slot"),
-                    cancel_queued=True,
-                )
-                return
-            if not plan.receipt.begin_send():
-                self.cancel_pending(plan.receipt.failure(), cancel_queued=True)
-                return
-            try:
-                receipt = dispatcher._send_scheduled_frame(
-                    target, expires, plan.max_pending_age_s
-                )
-            except Exception as error:
-                plan.receipt.failed_send(error)
-                self.cancel_pending(error, cancel_queued=True)
-                return
-            plan.receipt.add(receipt)
-            with self._lock:
-                if self._pending is not plan:
-                    # A transport fault may have detached the plan during send.
-                    return
-                plan.children.append(receipt)
-                self._slotted_receipts[key] = receipt
-                if self._layout != "separate":
-                    self._covered_until[key] = due + self.interval_s
-                del plan.slots[key]
-                if not plan.slots:
-                    self._pending = None
-                    plan.receipt.seal()
-                    plan.admission.set_result(None)
+                if error is not None or now >= expires:
+                    self._finish(
+                        plan,
+                        error or TimeoutError("Position target missed its axis slot"),
+                    )
+                    return False
+                item = plan.slots.get(slot)
+                if item is None:
+                    return False
+                target = item[1]
+                previous = self._slotted_receipts.get(id(target.motor))
+                if previous is not None and not previous.done():
+                    self._finish(
+                        plan, TimeoutError("Previous position frame is still pending")
+                    )
+                    return False
+                if not plan.receipt.begin_send():
+                    self._finish(plan, plan.receipt.failure())
+                    return False
+                expires = due + self.interval_s
+                if plan.budget is not None:
+                    expires = min(expires, plan.receipt.accepted_at_s + plan.budget)
+                try:
+                    receipt = dispatcher._send_scheduled_frame(
+                        target, expires, plan.budget
+                    )
+                except Exception as error:
+                    plan.receipt.failed_send(error)
+                    if self._pending is plan:
+                        self._finish(plan, error)
+                    return False
+                plan.receipt.add(receipt)
+                if self._pending is plan:
+                    plan.children.append(receipt)
+                    self._slotted_receipts[id(target.motor)] = receipt
+                    del plan.slots[slot]
+                    if not plan.slots:
+                        self._finish(plan)
+                return True
         finally:
             dispatcher._target_lock.release()

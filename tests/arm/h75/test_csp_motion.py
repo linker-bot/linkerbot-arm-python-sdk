@@ -18,11 +18,11 @@ POSE = Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0)
 
 def csp(arm):
     arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
     arm._can_dispatcher.sent.clear()
 
 
 def test_synchronized_profile_respects_per_joint_speed_and_both_ramps(arm):
-    csp(arm)
     target = [0.15, -0.08, 0, 0.03, -0.005, 0.12, 0]
     speed = [0.12, 0.035, 0.1, 0.06, 0.03, 0.08, 0.1]
     accel = [0.3, 0.12, 0.2, 0.2, 0.08, 0.2, 0.2]
@@ -87,8 +87,7 @@ def test_invalid_csp_limits_fail_before_any_position(arm, value):
 
 
 def test_csp_uses_cached_limits_when_no_inline_values_supplied(arm, monkeypatch):
-    configure(arm)
-    csp(arm)
+    configure(arm, ControlMode.CSP)
     captured = []
     monkeypatch.setattr(
         "linkerbot_arm.arm.h75.h75.stream_positions",

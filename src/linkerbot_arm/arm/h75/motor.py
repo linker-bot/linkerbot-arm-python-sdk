@@ -1,7 +1,7 @@
-"""H75 joint motor driver (Weiyi CAN protocol, IQ24 big-endian).
+"""H75 joint motor driver (CAN, IQ24 big-endian).
 
 Public surface mirrors :class:`linkerbot_arm.arm.a7.motor.A7Motor` so the arm
-class can loop over motors uniformly. Wire encoding follows the Weiyi V1.02
+class can loop over motors uniformly. Wire encoding follows the H75 protocol V1.02
 manual (not A7's IEEE float little-endian firmware fork).
 """
 
@@ -47,6 +47,12 @@ from linkerbot_arm.arm.h75.iq24 import (
     profile_velocity_iq_to_joint_rad_s,
 )
 from linkerbot_arm.comm import CANMessageDispatcher
+from linkerbot_arm.enable_state import (
+    JointEnableState,
+    _check_enable,
+    _enable_wait_lock,
+    _MotorEnableFeedback,
+)
 from linkerbot_arm.exceptions import StateError, TimeoutError, ValidationError
 from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.periodic import PeriodicTask, scheduler_for
@@ -56,7 +62,7 @@ from .model import CurrentState, H75MotorConfig
 
 logger = logging.getLogger(__name__)
 
-# Placeholder current full-scale from Weiyi manual examples until per-joint table.
+# Placeholder current full-scale from H75 protocol examples until per-joint table.
 _DEFAULT_CURRENT_FULL_SCALE_A = 33.0
 
 
@@ -78,16 +84,18 @@ _COMBINED_STALE_AFTER_S = 0.10
 
 class InternalSensorType(IntEnum):
     ENABLED = 0x2B
+    CONTROL_MODE = 0x55
     ACCELERATION = 0x1D
     POSITION_KP = 0x19
     VELOCITY_KP = 0x17
     VELOCITY_KI = 0x18
-    # Weiyi handshake / heartbeat (A7 customized this to 0x01).
+    # H75 handshake / heartbeat. A7 uses 0x01 for version reads.
     HANDSHAKE = 0x00
+    SERIAL_NUMBER = 0x02
 
 
 class _ControlModeValue(int, Enum):
-    """Weiyi mode table (appendix B).
+    """H75 mode table (appendix B).
 
     ``PP`` → ``0x06`` position trapezoid (S-curve).
     ``CSP`` → ``0x03`` ordinary position (no drive-side profile; streaming).
@@ -103,7 +111,7 @@ _CONTROL_MODE_MAP = {
 }
 
 
-class H75Motor:
+class H75Motor(_MotorEnableFeedback):
     def __init__(
         self,
         id: int,
@@ -118,6 +126,8 @@ class H75Motor:
             gear_ratio, rpm_full_scale, current_full_scale_a, profile_velocity_scale
         )
         self._id = id
+        self._enable_query_lock = threading.Lock()
+        self._init_enable_feedback()
         self._dispatcher = dispatcher
         self._gear_ratio = gear_ratio
         self._rpm_full_scale = rpm_full_scale
@@ -130,6 +140,8 @@ class H75Motor:
         self._temperature: TemperatureState
 
         self._enabled: bool | None = None
+        self._brake_release_started_at: float | None = None
+        self._last_disabled_at = -math.inf
         self._control_angle: AngleState
         self._control_velocity: VelocityState | None = None
         self._control_deceleration: AccelerationState | None = None
@@ -233,6 +245,7 @@ class H75Motor:
         self._dispatcher.send(msg)
 
     def _send_checked(self, data: bytes, timeout_s: float = 1.0) -> None:
+        _check_enable()
         sender = getattr(self._dispatcher, "_send_checked", None)
         if sender is None:
             raise StateError(
@@ -256,7 +269,17 @@ class H75Motor:
         self._enabled = None
         enabled = self._query_enabled(timeout_s)
         self._enabled = enabled
+        self._enable_pending = False
         return enabled
+
+    def _read_control_mode(self, timeout_s: float = 1.0) -> ControlMode:
+        raw = self._read_register(InternalSensorType.CONTROL_MODE, timeout_s)[0]
+        for mode, value in _CONTROL_MODE_MAP.items():
+            if value == raw:
+                return mode
+        raise StateError(
+            f"{describe_motor(self._id)} reports unsupported mode 0x{raw:02X}"
+        )
 
     def _on_message(self, msg: can.Message) -> None:
         if (
@@ -279,10 +302,29 @@ class H75Motor:
             if len(msg.data) not in (2, 3, 5, 8):
                 return
         elif (
-            cmd not in (InternalSensorType.HANDSHAKE, InternalSensorType.ENABLED)
+            cmd
+            not in (
+                InternalSensorType.HANDSHAKE,
+                InternalSensorType.ENABLED,
+                InternalSensorType.CONTROL_MODE,
+            )
             and len(msg.data) < 5
         ):
             return
+        if cmd == InternalSensorType.ENABLED:
+            received = feedback_received_at()
+            if msg.data[1] == 0:
+                # A status read may observe a drive disabled outside this SDK.
+                # Don't acquire the motion lock from the CAN receive thread.
+                self._last_disabled_at = max(self._last_disabled_at, received)
+            self._publish_enable_feedback(
+                JointEnableState(
+                    self._id,
+                    bool(msg.data[1]) if msg.data[1] in (0, 1) else None,
+                    received,
+                    error=None if msg.data[1] in (0, 1) else "Invalid enable state",
+                )
+            )
         with self._relays_lock:
             relay = self._read_relays.get(cmd)
         if relay is not None:
@@ -394,31 +436,66 @@ class H75Motor:
     def set_control_mode(self, mode: ControlMode) -> None:
         if mode not in _CONTROL_MODE_MAP:
             raise ValidationError(
-                "H75Motor only supports ControlMode.PP (Weiyi 0x06 S-curve) "
-                f"and ControlMode.CSP (Weiyi 0x03 position); got {mode!r}"
+                "H75Motor only supports ControlMode.PP (0x06 S-curve) "
+                f"and ControlMode.CSP (0x03 position); got {mode!r}"
             )
         mode_byte = _CONTROL_MODE_MAP[mode]
         self._send_checked(bytes([0x07, int(mode_byte)]))
 
+    def _query_enable_state(self, timeout_s: float = 1.0) -> JointEnableState:
+        with _enable_wait_lock(self._enable_query_lock):
+            after = time.monotonic()
+            value = self._read_register(InternalSensorType.ENABLED, timeout_s)[0]
+            if value not in (0, 1):
+                raise StateError(
+                    f"Motor {self._id} returned invalid enable state {value}"
+                )
+            sample = self._enable_feedback
+            if sample is None or sample.received_at < after:
+                raise StateError(f"Motor {self._id} has no fresh enable feedback")
+            return sample
+
+    def _request_enable(self) -> None:
+        with self._parameter_lock:
+            self._enabled = None
+            self._brake_release_started_at = None
+            with self._enable_command(True):
+                self._send_checked(bytes([0x2A, 0x01]))
+
     def enable(self) -> None:
-        self._enabled = None
-        self._send_checked(bytes([0x2A, 0x01]))
+        self._request_enable()
         if not self._read_enabled():
             raise StateError(f"{describe_motor(self._id)} did not confirm enable")
 
     def disable(self) -> None:
-        self._enabled = None
-        self._send_checked(bytes([0x2A, 0x00]))
-        if self._read_enabled():
-            raise StateError(f"{describe_motor(self._id)} did not confirm disable")
+        with self._parameter_lock:
+            self._enabled = None
+            self._brake_release_started_at = None
+            with self._enable_command(False):
+                self._send_checked(bytes([0x2A, 0x00]))
+            if self._read_enabled():
+                raise StateError(f"{describe_motor(self._id)} did not confirm disable")
+
+    @property
+    def _brake_release_sent(self) -> bool:
+        """Host send evidence only; the protocol has no brake position reply."""
+        started = self._brake_release_started_at
+        return started is not None and started > self._last_disabled_at
 
     def release_brake(self) -> None:
-        """Open brake (Weiyi ``0xF4 01``; 2.X series with brake only)."""
-        self._send_checked(bytes([0xF4, 0x01]))
+        """Open brake (``0xF4 01``; H75 J1–J2 only)."""
+        with self._parameter_lock:
+            self._brake_release_started_at = None
+            started = time.monotonic()
+            self._send_checked(bytes([0xF4, 0x01]))
+            # A disabled reply received during the send supersedes this attempt.
+            self._brake_release_started_at = started
 
     def lock_brake(self) -> None:
-        """Lock brake (Weiyi ``0xF4 00``; 2.X series with brake only)."""
-        self._send_checked(bytes([0xF4, 0x00]))
+        """Lock brake (``0xF4 00``; H75 J1–J2 only)."""
+        with self._parameter_lock:
+            self._brake_release_started_at = None
+            self._send_checked(bytes([0xF4, 0x00]))
 
     def calibrate_zero(self) -> None:
         self._send_checked(bytes([0x87]))
@@ -589,6 +666,16 @@ class H75Motor:
             )
         )
 
+    def read_serial_number(self, timeout_s: float = 1.0) -> str:
+        """Read the six-byte H75 actuator serial number as uppercase hex."""
+        data = self._read_register(InternalSensorType.SERIAL_NUMBER, timeout_s)
+        if len(data) < 6:
+            raise StateError(
+                f"{describe_motor(self._id)} SERIAL_NUMBER reply too short "
+                f"({len(data)} bytes)"
+            )
+        return data[:6].hex().upper()
+
     def check_alive(self, timeout_s: float = 0.02) -> bool:
         try:
             self._read_register(InternalSensorType.HANDSHAKE, timeout_s)
@@ -615,10 +702,15 @@ class H75Motor:
         joint_index = self._id % 10 - 1
         if combined_interval_s is not None:
             relay = self._get_relay(_COMBINED_QUERY)
-
+            slots = active_feedback_slots(self._dispatcher)
+            message = can.Message(
+                arbitration_id=self._id,
+                data=bytes([_COMBINED_QUERY]),
+                is_extended_id=False,
+            )
             warned = False
 
-            def begin_combined(notify):
+            def begin_combined(notify, deadline=None):
                 nonlocal warned
                 if self._stop_event.is_set():
                     return None
@@ -631,9 +723,17 @@ class H75Motor:
                         warned = True
                 else:
                     warned = False
+                if deadline is not None:
+                    return self._dispatcher._submit_target_frames(
+                        (message,), deadline_at_s=deadline
+                    )
                 return self._begin_poll(relay, _COMBINED_QUERY, notify)
 
-            task = PeriodicTask(combined_interval_s, begin_combined)
+            task = (
+                slots.query_task(self, begin_combined)
+                if slots is not None
+                else PeriodicTask(combined_interval_s, begin_combined)
+            )
             self._combined_received_at = None
             self._combined_active = True
             try:
@@ -649,12 +749,8 @@ class H75Motor:
             # probes finish in different rounds. Position writes do not consume
             # a query slot because they have no complete-state reply.
             epoch = time.monotonic() // task.interval_s * task.interval_s
-            slots = active_feedback_slots(self._dispatcher)
-            task.next_due = (
-                slots.phase_for(self)
-                if slots is not None
-                else epoch + task.interval_s * max(0, joint_index) / 7
-            )
+            if slots is None:
+                task.next_due = epoch + task.interval_s * max(0, joint_index) / 7
             tasks.append(task)
         for sensor_type, interval_s in intervals.items():
             sensor_type = SensorType(sensor_type)

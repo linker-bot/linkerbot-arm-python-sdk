@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from linkerbot_arm import A7, P7, A7lite, ValidationError
+from linkerbot_arm import A7, P7, A7lite, ControlMode, ValidationError
 from linkerbot_arm.motion_timer import MotionTimer
 
 
@@ -16,8 +16,18 @@ def arm(request, kinetix_module):
     cls = request.param
     arm = cls.__new__(cls)
     arm._motion_timer = MotionTimer()
-    arm._control_modes = None
-    arm._motors = [Mock() for _ in range(7)]
+    arm._control_mode = ControlMode.PP
+    arm._control_modes = [ControlMode.PP] * 7 if cls is A7lite else None
+    arm._motors = [
+        Mock(
+            _id=mid,
+            _enabled=True,
+            _enable_pending=False,
+            _enable_feedback=None,
+            _fault_code=0,
+        )
+        for mid in range(61, 68)
+    ]
     arm._kx = SimpleNamespace(
         get_joint_limits=lambda: [(-3.0, 3.0)] * 7,
         _trap_params=ArmKinetix._trap_params,

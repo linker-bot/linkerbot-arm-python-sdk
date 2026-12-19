@@ -26,6 +26,9 @@ class MotionTimer:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._enable_lock = threading.Lock()
+        self._enable_cancel = None
+        self._stops_in_progress = 0
         self._event = threading.Event()
         self._cancel_event = threading.Event()
         self._external_cancel: threading.Event | None = None

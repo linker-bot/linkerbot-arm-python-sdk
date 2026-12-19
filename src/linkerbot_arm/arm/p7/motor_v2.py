@@ -1,15 +1,13 @@
-"""Driver for the V2 motor variant used at P7 joints 5-6.
+"""Driver for the V2 motor variant used at P7 J6–J7 (indices 5–6).
 
 P7 mixes two motor variants on a single CAN bus:
 
-* Joints 0-4 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte protocol,
-  PROFILE_POSITION mode, host-side polling for sensor data).
-* Joints 5-6 use :class:`MotorV2` defined here. It speaks a packed-frame
-  protocol with quantised parameters, runs in Motorevo P-T-M (力位混合)
-  mode (drive-side position PD + torque feedforward — no internal
-  trajectory generator), and emits one feedback frame for every command
-  frame it receives (so polling is unnecessary, but a heartbeat is
-  required to keep the drive out of fault-on-timeout).
+* J1–J5 reuse :class:`linkerbot_arm.arm.a7.motor.A7Motor` (CMD-byte protocol,
+  Profile Position mode, host-side polling for feedback).
+* J6–J7 use :class:`MotorV2`. It uses a packed P-T-M frame for drive-side
+  PD position tracking with optional torque feedforward. Control replies
+  can supply feedback; an idle heartbeat keeps the communication watchdog
+  from timing out.
 
 :class:`MotorV2` mirrors :class:`A7Motor`'s public surface so that
 :class:`linkerbot_arm.arm.p7.P7` can iterate over the mixed motor list
@@ -45,6 +43,12 @@ from linkerbot_arm.arm.common.model import (
     VelocityState,
 )
 from linkerbot_arm.comm import CANMessageDispatcher
+from linkerbot_arm.enable_state import (
+    JointEnableState,
+    _enable_sleep,
+    _enable_wait_lock,
+    _MotorEnableFeedback,
+)
 from linkerbot_arm.exceptions import StateError, TimeoutError
 from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.periodic import PeriodicTask, _RetryAfter, scheduler_for
@@ -100,6 +104,7 @@ _FLASH_FRAME_FOOTER = 0x76
 _FLASH_CMD_READ = 0x04
 _FLASH_CMD_WRITE = 0x15
 _FLASH_INDEX_SAVE = 0x00
+_FLASH_INDEX_FIRMWARE_VERSION = 0x0A
 _FLASH_INDEX_CONTROL_MODE = 0x0B
 _FLASH_MODE_PTM = 2  # 0x02: Torque-Position Mixed (P-T-M)
 
@@ -136,8 +141,8 @@ def _dequantize(raw: int, vmin: float, vmax: float, bits: int) -> float:
     return vmin + (raw / max_raw) * (vmax - vmin)
 
 
-class MotorV2:
-    """Driver for the V2 motor variant in Motorevo P-T-M control mode.
+class MotorV2(_MotorEnableFeedback):
+    """Driver for P7 J6–J7 in V2 P-T-M control mode.
 
     Designed to be ducktype-compatible with
     :class:`linkerbot_arm.arm.a7.motor.A7Motor`: same method names, same property
@@ -174,6 +179,8 @@ class MotorV2:
         self._feedback = JointFeedback()
         self._snapshot_received = None
         self._id = id
+        self._enable_query_lock = threading.Lock()
+        self._init_enable_feedback()
         self._dispatcher = dispatcher
         # Keep lifecycle completion/cache order aligned with physical FIFO,
         # without locking out target admission or the periodic worker.
@@ -188,7 +195,7 @@ class MotorV2:
 
         # Control state (cached host-side; the V2 drive does not expose its
         # own "configured" target values via standard runtime frames).
-        self._enabled: bool = False
+        self._enabled: bool | None = False
         self._pending_enables = 0
         self._heartbeat_ready = True
         self._control_angle: AngleState
@@ -244,6 +251,8 @@ class MotorV2:
 
     @property
     def enabled(self) -> bool:
+        if self._enabled is None:
+            raise StateError(f"Motor {self._id} enable state is unknown")
         return self._enabled
 
     @property
@@ -301,9 +310,9 @@ class MotorV2:
     def _build_ptm_frame(
         self, theta_ref: float, v_ref: float, t_ref: float | None = None
     ) -> bytes:
-        """Build an 8-byte P-T-M (力位混合) control frame.
+        """Build an 8-byte P-T-M position target with torque feedforward.
 
-        Layout (Motorevo §6.3.2): theta_ref 16-bit BE, v_ref 12-bit,
+        Layout (P7 V2 protocol §6.3.2): theta_ref 16-bit BE, v_ref 12-bit,
         position Kp 12-bit, position Kd 12-bit, T_ref 12-bit, packed across
         the remaining six bytes. Every parameter is linearly quantised
         against the configured MIN/MAX range.
@@ -380,6 +389,14 @@ class MotorV2:
         self._torque = TorqueState(torque=torque, timestamp=now)
         self._temperature = TemperatureState(temperature=float(temp), timestamp=now)
         self._fault_code = fault
+        self._publish_enable_feedback(
+            JointEnableState(
+                self._id,
+                status != _STATUS_REST,
+                received,
+                fault,
+            )
+        )
         # Publish one immutable frame after every component has been decoded.
         self._feedback = JointFeedback(
             angle=angle,
@@ -438,7 +455,8 @@ class MotorV2:
                 self._heartbeat_ready = False
                 previous_target = getattr(self, "_control_angle", None)
             try:
-                self._send_control(_ENTER_MOTOR_STATE)
+                with self._enable_command(True):
+                    self._send_control(_ENTER_MOTOR_STATE)
                 with lock:
                     if (
                         hasattr(self, "_angle")
@@ -458,7 +476,8 @@ class MotorV2:
 
     def disable(self) -> None:
         with self._lifecycle_lock:
-            self._send_control(_ENTER_REST_STATE)
+            with self._enable_command(False):
+                self._send_control(_ENTER_REST_STATE)
             self._enabled = False
 
     def reset_error(self) -> None:
@@ -467,7 +486,8 @@ class MotorV2:
         # do nothing for them (reading ``fault_code`` lets callers detect
         # this).
         with self._lifecycle_lock:
-            self._send_control(_ENTER_REST_STATE)
+            with self._enable_command(False):
+                self._send_control(_ENTER_REST_STATE)
 
     def calibrate_zero(self) -> None:
         self._send_control(_SET_ZERO_POSITION)
@@ -592,7 +612,7 @@ class MotorV2:
             self._id,
             mode_value,
         )
-        # Stay in Rest during Flash erase/write (Motorevo requires mode and
+        # Stay in Rest during Flash erase/write (the V2 driver requires mode and
         # CAN frame layout to match before Motor State).
         self._send_control(_ENTER_REST_STATE)
         self._write_flash_param(
@@ -654,6 +674,21 @@ class MotorV2:
     # State polling and idle watchdog heartbeat
     # ------------------------------------------------------------------ #
 
+    def _query_enable_state(self, timeout_s: float = 1.0) -> JointEnableState:
+        with _enable_wait_lock(self._enable_query_lock):
+            after = time.monotonic()
+            self._send_control(_QUERY_MOTOR_STATE)
+            deadline = time.monotonic() + timeout_s
+            while True:
+                sample = self._enable_feedback
+                if sample is not None and sample.received_at >= after:
+                    return sample
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"Motor {self._id}: enable state FA read timed out"
+                    )
+                _enable_sleep(0.001)
+
     def _probe_state_query(self) -> None:
         previous = self._feedback
         self._send_control(_QUERY_MOTOR_STATE)
@@ -677,56 +712,40 @@ class MotorV2:
         )
         self._feedback_interval = min(feedback_interval, _HEARTBEAT_INTERVAL_S)
         self._feedback_loss_logged = False
-        slots = active_feedback_slots(self._dispatcher)
-
-        def tick(notify):
-            if slots is not None and slots.covers_query(self):
-                return None
-            if slots is not None and slots.scheduled(self):
-                return self._poll_complete_state(
-                    self._feedback_interval, reuse_control=False
-                )
-            return self._heartbeat_once(notify)
-
-        task = PeriodicTask(self._feedback_interval, tick)
-        if slots is not None:
-            task.next_due = slots.phase_for(self)
+        task = PeriodicTask(self._feedback_interval, self._heartbeat_once)
         scheduler_for(self._dispatcher).replace(self, [task])
 
     def _start_planned_polling(self, interval_s: float | None) -> None:
         """Read FA if requested and keep the idle watchdog serviced."""
         self._stop_event.clear()
         self._feedback_loss_logged = False
-        if interval_s is None:
-            scheduler_for(self._dispatcher).replace(
-                self,
-                [
-                    PeriodicTask(
-                        _HEARTBEAT_INTERVAL_S,
-                        lambda _: self._poll_complete_state(
-                            _HEARTBEAT_INTERVAL_S, query=False
-                        ),
-                    )
-                ],
-            )
-            return
         slots = active_feedback_slots(self._dispatcher)
-        if slots is not None and slots.interval_s != interval_s:
-            # A faster temperature plan uses its own FA clock.
-            slots = None
-
-        def tick(_notify):
-            if slots is not None and slots.covers_query(self):
-                return None
-            return self._poll_complete_state(
-                interval_s, reuse_control=slots is None or not slots.scheduled(self)
-            )
-
-        task = PeriodicTask(interval_s, tick)
+        tasks = []
         if slots is not None:
-            task.next_due = slots.phase_for(self)
-        tasks = [task]
-        if interval_s > _HEARTBEAT_INTERVAL_S:
+            tasks.append(
+                slots.query_task(
+                    self,
+                    lambda _notify, deadline: self._poll_complete_state(
+                        slots.interval_s,
+                        reuse_control=not slots.scheduled(self),
+                        deadline=deadline,
+                    ),
+                )
+            )
+        extra_rate = (
+            0.0
+            if interval_s is None
+            else 1 / interval_s - (0 if slots is None else 1 / slots.interval_s)
+        )
+        if extra_rate > 1e-9:
+            extra_interval = 1 / extra_rate
+            task = PeriodicTask(
+                extra_interval, lambda _: self._poll_complete_state(extra_interval)
+            )
+            if slots is not None:
+                task.next_due = slots.phase_for(self) + slots.interval_s / 14
+            tasks.append(task)
+        if interval_s is None or interval_s > _HEARTBEAT_INTERVAL_S:
             tasks.append(
                 PeriodicTask(
                     _HEARTBEAT_INTERVAL_S,
@@ -745,12 +764,11 @@ class MotorV2:
 
     def _heartbeat_once(self, notify):
         interval = getattr(self, "_feedback_interval", _HEARTBEAT_INTERVAL_S)
-        hold_unavailable = (
+        stopped = (
             isinstance(self._dispatcher, TargetQueueMixin)
             and self._dispatcher._motion_paused
-            and not self._dispatcher._hold_ready
         )
-        if (interval < _HEARTBEAT_INTERVAL_S or hold_unavailable) and hasattr(
+        if (interval < _HEARTBEAT_INTERVAL_S or stopped) and hasattr(
             self, "_control_angle"
         ):
             return self._poll_complete_state(interval)
@@ -778,7 +796,9 @@ class MotorV2:
             elif not self._pending_enables and self._heartbeat_ready:
                 self._dispatcher.send(build_message())
 
-    def _poll_complete_state(self, interval: float, *, reuse_control=True, query=True):
+    def _poll_complete_state(
+        self, interval: float, *, reuse_control=True, query=True, deadline=None
+    ):
         """Read state independently of targets, retaining the idle watchdog hold."""
         now = time.monotonic()
         received = self._feedback.angle_received_at
@@ -789,8 +809,8 @@ class MotorV2:
         dispatcher = self._dispatcher
         with _try_target_lock(dispatcher) as acquired:
             if not acquired:
-                return _HEARTBEAT_LOCK_RETRY
-            if self._pending_enables or not self._heartbeat_ready:
+                return _HEARTBEAT_LOCK_RETRY if deadline is None else None
+            if self._pending_enables:
                 return
             last_control = None
             if isinstance(dispatcher, TargetQueueMixin):
@@ -814,15 +834,17 @@ class MotorV2:
                     last_control, getattr(self, "_direct_idle_hold_at", last_control)
                 )
 
-            hold_allowed = not isinstance(dispatcher, TargetQueueMixin) or (
-                not dispatcher._motion_paused or dispatcher._hold_ready
+            stopped = (
+                isinstance(dispatcher, TargetQueueMixin) and dispatcher._motion_paused
             )
-            if (
-                hold_allowed
-                and self._enabled
-                and (
-                    last_control is None or now - last_control >= _HEARTBEAT_INTERVAL_S
-                )
+            hold_allowed = (
+                self._id in dispatcher._held_motor_ids
+                and (self._enabled is not False or self._enable_pending)
+                if stopped
+                else self._heartbeat_ready and self._enabled
+            )
+            if hold_allowed and (
+                last_control is None or now - last_control >= _HEARTBEAT_INTERVAL_S
             ):
 
                 def hold():
@@ -861,7 +883,7 @@ class MotorV2:
                 if pending is not None and not pending.done():
                     return
                 self._feedback_query_receipt = dispatcher._submit_target_frames(
-                    (message,)
+                    (message,), deadline_at_s=deadline
                 )
             else:
                 dispatcher.send(message)
@@ -878,6 +900,19 @@ class MotorV2:
     # ------------------------------------------------------------------ #
     # Flash parameter R/W (ID = 0x600 + motor_id)
     # ------------------------------------------------------------------ #
+
+    def read_version(self, timeout_s: float = 1.0) -> dict[str, str | None]:
+        """Read P7 V2 Flash index 10 as a firmware version such as ``0xEF260325``."""
+        data = self._read_flash_param(_FLASH_INDEX_FIRMWARE_VERSION, timeout_s)
+        if len(data) < 4:
+            raise StateError(
+                f"motor {self._id} Firmware Version reply too short ({len(data)} bytes)"
+            )
+        raw = int.from_bytes(data[:4], "little", signed=False)
+        return {
+            "firmware_version": f"0x{raw:08X}",
+            "hardware_version": None,
+        }
 
     def _read_flash_param(self, index: int, timeout_s: float = 1.0) -> bytes:
         request = bytes(

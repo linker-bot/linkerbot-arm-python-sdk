@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 def _lite_route(message: can.Message) -> CANRouteKey:
-    # RS00 responses carry motor ID in bits 8..15; comm type, status and
+    # A7 Lite extended-frame responses carry motor ID in bits 8..15; comm type, status and
     # destination vary. Decode them in the motor using the unchanged message.
     identifier = message.arbitration_id
     if message.is_extended_id:
@@ -131,7 +131,7 @@ class ManagedCANDispatcher(TargetQueueMixin):
         self._send_errors = 0
         self._transport = None
         self._tx = TransmitArbiter(
-            self._dispatch,
+            lambda work: self._dispatch_arm_work(work, self._dispatch),
             fifo_capacity=self.SEND_QUEUE_SIZE,
             join_timeout_s=self.JOIN_TIMEOUT_S,
         )

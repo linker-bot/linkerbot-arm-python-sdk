@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from linkerbot_arm import ControlMode, Pose, ValidationError
+from linkerbot_arm.arm.h75 import H75MotorConfig
 from linkerbot_arm.arm.h75._linear_trajectory import LinearPlanningError
 from tests.arm.h75.test_h75 import arm as arm
 from tests.arm.h75.test_h75 import configure, frames
@@ -39,8 +40,7 @@ def test_pp_points_send_one_target_per_joint_and_keep_profiles(arm, command):
 def test_whole_line_retiming_satisfies_independent_joint_braking(
     arm, monkeypatch, mode
 ):
-    configure(arm)
-    arm.set_control_mode(mode)
+    configure(arm, mode)
     arm.set_velocities([0.025] * 7)
     arm.set_accelerations([0.04] * 7)
     arm.set_decelerations([0.01] * 7)
@@ -97,6 +97,7 @@ def test_invalid_joint_limits_rejected_before_plan_or_delivery(arm, value):
 
 def test_csp_explicit_joint_limits_do_not_need_drive_cache(arm):
     arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
     arm._can_dispatcher.sent.clear()
     arm.move_l(
         Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0),
@@ -107,6 +108,49 @@ def test_csp_explicit_joint_limits_do_not_need_drive_cache(arm):
     assert len(frames(arm)) == 7
     assert all(payload[0] == 0x0A for _, payload in frames(arm))
     assert arm.get_last_move_l_plan()["joint_limits_applied"]
+
+
+def test_velocity_boundary_matches_pp_and_csp(arm):
+    limit = H75MotorConfig().max_velocity
+    arm.set_velocities([limit] * 7)
+    assert frames(arm) == [(mid, b"\x1f\x01\x00\x00\x00") for mid in range(61, 68)]
+    arm._can_dispatcher.sent.clear()
+    with pytest.raises(ValidationError, match="outside"):
+        arm.set_velocities([limit] * 6 + [math.radians(120)])
+    assert not frames(arm)
+
+    arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
+    arm._can_dispatcher.sent.clear()
+    with pytest.raises(ValidationError, match="max_velocity"):
+        arm.move_j([0.001] * 7, max_velocity=math.radians(120), acceleration=1.0)
+    assert not frames(arm)
+    arm.move_j([0.001] * 7, max_velocity=limit, acceleration=1.0)
+    assert frames(arm)
+    assert all(payload[0] == 0x0A for _, payload in frames(arm))
+
+
+def test_csp_line_uses_per_joint_velocity_caps_without_drive_profile(arm):
+    arm.set_control_mode(ControlMode.CSP)
+    arm.enable()
+    arm._can_dispatcher.sent.clear()
+    # Use a stricter cap for just one axis; the entire Cartesian line retimes.
+    arm._motors[2].config = H75MotorConfig(gear_ratio=200.0)
+    limit = arm._motors[2].config.max_velocity
+
+    def plan(*args, **kwargs):
+        steps = math.ceil(0.3 / kwargs["max_velocity"])
+        for i in range(1, steps + 1):
+            yield SimpleNamespace(angles=[0.09 * i / steps] * 7)
+
+    arm._kx.plan_move_l = plan
+    arm.move_l(Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0))
+    summary = arm.get_last_move_l_plan()
+    assert summary["time_scale"] > 1
+    assert max(summary["peak_joint_velocity"]) <= limit
+    assert arm.get_control_angles() == pytest.approx([0.09] * 7)
+    assert all(payload[0] == 0x0A for _, payload in frames(arm))
+    assert all(m._control_velocity is None for m in arm._motors)
 
 
 def test_pp_host_limits_cannot_raise_drive_limits(arm, monkeypatch):

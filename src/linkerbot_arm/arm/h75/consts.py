@@ -6,19 +6,19 @@ from linkerbot_arm.arm.h75.motor import SensorType
 
 NUM_JOINTS = 7
 
-# Proximal joints (Weiyi 2.X) have a brake; distal joints do not.
+# H75 proximal joints (J1–J2) have a brake; distal joints do not.
 # enable/disable only send 0xF4 to these indices.
 BRAKE_JOINT_INDICES: tuple[int, ...] = (0, 1)
 
 MIN_VELOCITY = 0.0
 MAX_VELOCITY = H75MotorConfig().max_velocity
 
-# Weiyi PP has no documented trapezoid accel floor. Keep a tiny positive
+# H75 PP has no documented trapezoid accel floor. Keep a tiny positive
 # minimum so 0/negative are still rejected; allow slow ramps for bench tests.
 MIN_ACCELERATION = 1e-4
 MAX_ACCELERATION = H75MotorConfig().max_acceleration
 
-# Weiyi manual example placeholders until per-joint model table is filled in.
+# H75 protocol example values are placeholders until per-joint model table is filled in.
 DEFAULT_RPM_FULL_SCALE = 6000.0
 DEFAULT_CURRENT_FULL_SCALE_A = 33.0
 

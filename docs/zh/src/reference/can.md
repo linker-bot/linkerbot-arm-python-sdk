@@ -46,6 +46,33 @@ with A7("left", "can0") as left, A7("right", "can1") as right:
     print(right.get_angles())
 ```
 
+## 自动发现（Linux）
+
+`discover_arms()` 扫描已启用的 SocketCAN 接口，识别使用出厂关节 ID 的 A7、A7 Lite、P7 和 H75。
+扫描只读电机标识相关寄存器；不会启用 CAN 接口、修改波特率、使能电机或启动周期轮询。
+请先按上面的步骤准备接口；扫描时应停止所选接口上的其他控制应用。
+
+```python
+from linkerbot_arm import DiscoveryConfig, discover_arms
+
+report = discover_arms(DiscoveryConfig(channels=("can0", "can1")))
+for failure in report.failures:
+    print(failure.channel, failure.code, failure.message)
+
+candidate = report.require_one(side="left")
+print(candidate.model, candidate.channel, candidate.joint_ids)
+with candidate.create_arm() as arm:
+    print(arm.get_angles())
+```
+
+省略 `channels` 会扫描所有已启用的 SocketCAN 接口。未启用的接口会记录 `interface_down`，
+不会阻止从其他已启用的接口发现设备。关节不全和型号证据冲突仍会出现在 `report.candidates`，
+仅七轴均验证的设备进入 `report.verified_candidates`。同侧不唯一、探测未完成或关节不全时，
+`require_one()` 会报错。总扫描预算默认 15 秒，单次响应等待默认 40 ms，可在 `DiscoveryConfig` 中调整。
+
+发现结束后关闭探测连接；`create_arm()` 才执行该型号原有的连接和初始化流程。
+同一总线上的重复 CAN ID 无法区分，连接前应避免地址冲突。已修改关节 ID 或使用 PCAN 等其他后端时，继续使用手动连接方式。
+
 ## Windows / PCAN
 
 安装 PCAN 驱动并按[安装指南](../../../INSTALLATION.md)准备 Python 与 Pinocchio 环境后：

@@ -8,7 +8,7 @@ from unittest.mock import Mock, call
 import can
 import pytest
 
-from linkerbot_arm import A7, P7, A7lite, StateError, ValidationError
+from linkerbot_arm import A7, P7, A7lite, ControlMode, StateError, ValidationError
 from linkerbot_arm.arm.a7.motor import A7Motor
 from linkerbot_arm.arm.a7_lite.motor import A7liteMotor
 from linkerbot_arm.arm.common.model import AccelerationState, VelocityState
@@ -31,7 +31,9 @@ class ProfileDispatcher:
         reply = can.Message(
             arbitration_id=message.arbitration_id,
             is_extended_id=False,
-            data=bytes([command]) + struct.pack("<f", values.get(command, 1.0)),
+            data=b"\x2b\x01"
+            if command == 0x2B
+            else (bytes([command]) + struct.pack("<f", values.get(command, 1.0))),
         )
         for callback in self.callbacks:
             callback(reply)
@@ -52,6 +54,7 @@ def test_stationary_motor_uses_profile_register_for_duration(monkeypatch):
         assert commands.count(0x1C) == 1
     arm = A7.__new__(A7)
     arm._motors = motors
+    arm._control_mode = ControlMode.PP
     arm._kx = SimpleNamespace(get_joint_limits=lambda: [(-3, 3)] * 7)
     arm._motion_timer = MotionTimer()
     arm._set_angles = Mock()
@@ -68,8 +71,18 @@ def test_stationary_motor_uses_profile_register_for_duration(monkeypatch):
 @pytest.fixture(params=[A7, A7lite, P7])
 def arm(request):
     arm = request.param.__new__(request.param)
-    arm._motors = [Mock() for _ in range(7)]
-    arm._control_modes = None
+    arm._motors = [
+        Mock(
+            _id=mid,
+            _enabled=True,
+            _enable_pending=False,
+            _enable_feedback=None,
+            _fault_code=0,
+        )
+        for mid in range(61, 68)
+    ]
+    arm._control_mode = ControlMode.PP
+    arm._control_modes = [ControlMode.PP] * 7 if request.param is A7lite else None
     arm._kx = SimpleNamespace(get_joint_limits=lambda: [(-3, 3)] * 7)
     arm._motion_timer = MotionTimer()
     arm.get_angles = Mock(return_value=[0.0] * 7)

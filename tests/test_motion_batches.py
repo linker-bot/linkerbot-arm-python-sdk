@@ -27,7 +27,7 @@ class QueuedDispatcher(TargetQueueMixin):
         self._init_target_queue()
         self.sent = []
         self._tx = TransmitArbiter(
-            self.dispatch,
+            lambda work: self._dispatch_arm_work(work, self.dispatch),
             fifo_capacity=capacity,
             mode=TransmitMode.CALLER,
             **({} if clock is None else {"monotonic": clock}),
@@ -52,6 +52,7 @@ def make_arm(cls, dispatcher):
     arm = cls.__new__(cls)
     arm._can_dispatcher = dispatcher
     arm._motion_timer = MotionTimer()
+    arm._control_mode = ControlMode.PP
     types = [A7liteMotor if cls is A7lite else A7Motor] * 7
     if cls is P7:
         types[5:] = [MotorV2, MotorV2]
@@ -68,6 +69,9 @@ def make_arm(cls, dispatcher):
 
 
 def command(arm, mode, values):
+    if mode in ("mit", "mixed", "csp"):
+        for motor in arm._motors:
+            motor._enabled = True
     if mode == "mit":
         arm._control_modes = [ControlMode.MIT] * 7
         arm.set_mits(values, kps=[10] * 7, kds=[1] * 7)
