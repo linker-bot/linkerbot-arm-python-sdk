@@ -13,10 +13,10 @@ forward/inverse kinematics. Requires Python 3.10+. Install `linkerbot-arm` and i
 
 ## Installation
 
-After Arm 1.0.1 is published to PyPI, install the released SDK:
+After Arm 1.1.0 is published to PyPI, install the released SDK:
 
 ```bash
-python -m pip install "linkerbot-arm[kinetix]==1.0.1"
+python -m pip install "linkerbot-arm[kinetix]==1.1.0"
 python -m pip check
 ```
 

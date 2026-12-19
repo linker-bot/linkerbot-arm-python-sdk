@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-19
+
+### Added
+
+- Discover complete robot arms on active SocketCAN interfaces with `discover_arms()`; discovery leaves inactive interfaces untouched.
+- Read each drive's confirmed enable and motion readiness with `get_enable_state()`. Use `set_joint_angles()` to command selected joints that are ready to move.
+- Read firmware versions on supported motor modules and motor serial numbers on H75.
+
+### Changed
+
+- Schedule joint targets and feedback per axis, reusing valid control replies when the protocol supplies them.
+- Keep only the latest pending streaming target. A group that has started sending finishes without mixing axes from a newer target.
+- Validate the drive state, configured mode, and fault status before admitting position targets. After a software stop, call `resume()` explicitly.
+
+### Fixed
+
+- Avoid implicit disable during H75 and A7 Lite control and lifecycle operations; report unconfirmed enable or rollback to the caller.
+- Correctly distinguish H75 brake sends and A7 Lite status replies when events share the same host clock timestamp.
+- Extend the zero-side J2 limit to +8° on the left H75 and −8° on the right H75.
+- Apply the H75 joint speed cap to CSP linear planning while retaining the existing PP encoding and compensation.
+
+### Documentation
+
+- Describe P7 as a position-controlled arm. Distinguish drive-reported joint torque from internal wrist torque feedforward.
+
 ## [1.0.1] - 2026-12-15
 
 ### Added
