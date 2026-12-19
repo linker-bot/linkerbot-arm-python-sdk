@@ -79,7 +79,9 @@ class JointEnableState:
     def motion_ready(self) -> bool:
         """Whether this sample and the SDK's position admission checks agree."""
         return (
-            self.enabled is True and self.is_fresh() and not self.fault_code
+            self.enabled is True
+            and self.is_fresh()
+            and not self.fault_code
             and self.motion_blocked_by is None
         )
 
@@ -253,7 +255,8 @@ class _ArmEnableStateMixin:
             if not connected:
                 joints.append(
                     JointEnableState(
-                        motor._id, error="Arm connection is unavailable",
+                        motor._id,
+                        error="Arm connection is unavailable",
                         motion_blocked_by="disconnected",
                     )
                 )
@@ -270,10 +273,13 @@ class _ArmEnableStateMixin:
                 if sample is None:
                     sample = JointEnableState(motor._id, error="No enable feedback")
             reason = (
-                "faulted" if sample.fault_code else
-                "enable_unconfirmed" if not sample.is_fresh() else
-                "disabled" if not sample.enabled else
-                self._joint_motion_block(i)
+                "faulted"
+                if sample.fault_code
+                else "enable_unconfirmed"
+                if not sample.is_fresh()
+                else "disabled"
+                if not sample.enabled
+                else self._joint_motion_block(i)
             )
             if reason is None and self._motion_timer._halted:
                 reason = "software_stopped"

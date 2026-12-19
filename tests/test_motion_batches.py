@@ -10,7 +10,7 @@ import can
 import pytest
 from linkerbot_transport import SendReceipt, TransmitArbiter, TransmitMode
 
-from linkerbot_arm import A7, P7, A7lite, TimeoutError, ValidationError
+from linkerbot_arm import A7, P7, A7lite, StateError, TimeoutError, ValidationError
 from linkerbot_arm._transport.can import ManagedCANDispatcher
 from linkerbot_arm._transport.targets import TargetQueueMixin
 from linkerbot_arm.arm.a7.motor import A7Motor, SensorType

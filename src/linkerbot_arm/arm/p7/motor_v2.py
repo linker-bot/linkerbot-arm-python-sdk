@@ -389,9 +389,14 @@ class MotorV2(_MotorEnableFeedback):
         self._torque = TorqueState(torque=torque, timestamp=now)
         self._temperature = TemperatureState(temperature=float(temp), timestamp=now)
         self._fault_code = fault
-        self._publish_enable_feedback(JointEnableState(
-            self._id, status != _STATUS_REST, received, fault,
-        ))
+        self._publish_enable_feedback(
+            JointEnableState(
+                self._id,
+                status != _STATUS_REST,
+                received,
+                fault,
+            )
+        )
         # Publish one immutable frame after every component has been decoded.
         self._feedback = JointFeedback(
             angle=angle,
@@ -679,7 +684,9 @@ class MotorV2(_MotorEnableFeedback):
                 if sample is not None and sample.received_at >= after:
                     return sample
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Motor {self._id}: enable state FA read timed out")
+                    raise TimeoutError(
+                        f"Motor {self._id}: enable state FA read timed out"
+                    )
                 _enable_sleep(0.001)
 
     def _probe_state_query(self) -> None:
@@ -715,16 +722,20 @@ class MotorV2(_MotorEnableFeedback):
         slots = active_feedback_slots(self._dispatcher)
         tasks = []
         if slots is not None:
-            tasks.append(slots.query_task(
-                self,
-                lambda _notify, deadline: self._poll_complete_state(
-                    slots.interval_s, reuse_control=not slots.scheduled(self),
-                    deadline=deadline,
-                ),
-            ))
+            tasks.append(
+                slots.query_task(
+                    self,
+                    lambda _notify, deadline: self._poll_complete_state(
+                        slots.interval_s,
+                        reuse_control=not slots.scheduled(self),
+                        deadline=deadline,
+                    ),
+                )
+            )
         extra_rate = (
-            0.0 if interval_s is None else
-            1 / interval_s - (0 if slots is None else 1 / slots.interval_s)
+            0.0
+            if interval_s is None
+            else 1 / interval_s - (0 if slots is None else 1 / slots.interval_s)
         )
         if extra_rate > 1e-9:
             extra_interval = 1 / extra_rate
@@ -735,10 +746,14 @@ class MotorV2(_MotorEnableFeedback):
                 task.next_due = slots.phase_for(self) + slots.interval_s / 14
             tasks.append(task)
         if interval_s is None or interval_s > _HEARTBEAT_INTERVAL_S:
-            tasks.append(PeriodicTask(
-                _HEARTBEAT_INTERVAL_S,
-                lambda _: self._poll_complete_state(_HEARTBEAT_INTERVAL_S, query=False),
-            ))
+            tasks.append(
+                PeriodicTask(
+                    _HEARTBEAT_INTERVAL_S,
+                    lambda _: self._poll_complete_state(
+                        _HEARTBEAT_INTERVAL_S, query=False
+                    ),
+                )
+            )
         scheduler_for(self._dispatcher).replace(self, tasks)
 
     def stop_polling(self) -> None:
@@ -819,17 +834,17 @@ class MotorV2(_MotorEnableFeedback):
                     last_control, getattr(self, "_direct_idle_hold_at", last_control)
                 )
 
-            stopped = isinstance(dispatcher, TargetQueueMixin) and dispatcher._motion_paused
+            stopped = (
+                isinstance(dispatcher, TargetQueueMixin) and dispatcher._motion_paused
+            )
             hold_allowed = (
                 self._id in dispatcher._held_motor_ids
                 and (self._enabled is not False or self._enable_pending)
-                if stopped else self._heartbeat_ready and self._enabled
+                if stopped
+                else self._heartbeat_ready and self._enabled
             )
-            if (
-                hold_allowed
-                and (
-                    last_control is None or now - last_control >= _HEARTBEAT_INTERVAL_S
-                )
+            if hold_allowed and (
+                last_control is None or now - last_control >= _HEARTBEAT_INTERVAL_S
             ):
 
                 def hold():

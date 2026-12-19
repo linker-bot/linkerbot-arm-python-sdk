@@ -96,7 +96,9 @@ def test_line_validates_all_waypoints_before_one_is_sent(arm):
     assert points(arm)[-1] == pytest.approx([0.00002] * 7)
 
 
-def test_stop_while_ik_is_active_blocks_external_targets_and_late_results(arm, monkeypatch):
+def test_stop_while_ik_is_active_blocks_external_targets_and_late_results(
+    arm, monkeypatch
+):
     entered, release = threading.Event(), threading.Event()
 
     def inverse(*a, **kw):
@@ -176,13 +178,22 @@ def test_enable_replaces_cancelled_target_before_next_csp_move(arm, monkeypatch)
     arm._can_dispatcher = bus
     for motor in arm._motors:
         motor._dispatcher = bus
-        monkeypatch.setattr(motor, "disable", lambda motor=motor: setattr(motor, "_enabled", False))
-        monkeypatch.setattr(motor, "_read_run_mode", lambda: 5)
-        monkeypatch.setattr(motor, "enable", lambda motor=motor: setattr(motor, "_enabled", True))
-        monkeypatch.setattr(motor, "_query_drive_state", lambda motor=motor: (motor._enabled, 0))
         monkeypatch.setattr(
-            motor, "_query_enable_after_command",
-            lambda timeout_s, motor=motor: JointEnableState(motor._id, motor._enabled, time.monotonic(), 0),
+            motor, "disable", lambda motor=motor: setattr(motor, "_enabled", False)
+        )
+        monkeypatch.setattr(motor, "_read_run_mode", lambda: 5)
+        monkeypatch.setattr(
+            motor, "enable", lambda motor=motor: setattr(motor, "_enabled", True)
+        )
+        monkeypatch.setattr(
+            motor, "_query_drive_state", lambda motor=motor: (motor._enabled, 0)
+        )
+        monkeypatch.setattr(
+            motor,
+            "_query_enable_after_command",
+            lambda timeout_s, motor=motor: JointEnableState(
+                motor._id, motor._enabled, time.monotonic(), 0
+            ),
         )
 
     try:

@@ -70,11 +70,13 @@ def connected(request, arm, monkeypatch):
             elif len(data) == 2 and data[0] == 0x07:
                 modes[message.arbitration_id] = data[1]
             elif data == b"\x55":
-                peer.send(can.Message(
-                    arbitration_id=message.arbitration_id,
-                    is_extended_id=False,
-                    data=bytes([0x55, modes.get(message.arbitration_id, 6)]),
-                ))
+                peer.send(
+                    can.Message(
+                        arbitration_id=message.arbitration_id,
+                        is_extended_id=False,
+                        data=bytes([0x55, modes.get(message.arbitration_id, 6)]),
+                    )
+                )
             elif data == b"\x2b":
                 value = enabled.get(message.arbitration_id, 0)
                 drop = value and (
@@ -89,12 +91,21 @@ def connected(request, arm, monkeypatch):
                             data=bytes([0x2B, value]),
                         )
                     )
-            elif data == b"\x06" and message.arbitration_id not in state.missing_position:
-                peer.send(can.Message(
-                    arbitration_id=message.arbitration_id, is_extended_id=False,
-                    data=b"\x06" + state.positions.get(message.arbitration_id, bytes(4)),
-                ))
-            elif data[:1] == b"\x0a" and message.arbitration_id in state.drop_drive_on_hold:
+            elif (
+                data == b"\x06" and message.arbitration_id not in state.missing_position
+            ):
+                peer.send(
+                    can.Message(
+                        arbitration_id=message.arbitration_id,
+                        is_extended_id=False,
+                        data=b"\x06"
+                        + state.positions.get(message.arbitration_id, bytes(4)),
+                    )
+                )
+            elif (
+                data[:1] == b"\x0a"
+                and message.arbitration_id in state.drop_drive_on_hold
+            ):
                 enabled[message.arbitration_id] = 0
 
     worker = threading.Thread(target=device)
@@ -137,7 +148,9 @@ def test_enable_send_failure_never_releases_brakes(connected):
     with pytest.raises(CANError):
         arm.enable()
     assert not any(data == b"\xf4\x01" for _, data in seen)
-    assert [(mid, frame) for mid, frame in seen if frame == b"\x2a\x00"] == [(61, b"\x2a\x00")]
+    assert [(mid, frame) for mid, frame in seen if frame == b"\x2a\x00"] == [
+        (61, b"\x2a\x00")
+    ]
     assert arm._control_mode is None
     assert all(not m.enabled for m in arm._motors)
 
@@ -164,12 +177,16 @@ def test_repeated_enable_is_read_only_and_partial_enable_recovers(connected):
     arm._motors[0].disable()
     seen.clear()
     arm.enable()
-    assert [(mid, data) for mid, data in seen if data == b"\x2a\x01"] == [(61, b"\x2a\x01")]
+    assert [(mid, data) for mid, data in seen if data == b"\x2a\x01"] == [
+        (61, b"\x2a\x01")
+    ]
     assert not any(data == b"\x2a\x00" for _, data in seen)
 
 
 @pytest.mark.parametrize("failure", ["nack", "read_timeout"])
-def test_missing_confirmation_warns_and_continues_without_brake_release(connected, failure, caplog):
+def test_missing_confirmation_warns_and_continues_without_brake_release(
+    connected, failure, caplog
+):
     arm, _, _, state, seen = connected
     state.refuse_enable = failure == "nack"
     state.drop_enable_reply = failure == "read_timeout"
@@ -188,7 +205,9 @@ def test_enable_retry_holds_then_releases_only_the_missed_brake(connected, inact
     state.positions[61] = b"\x01" + bytes(3)  # Fresh position differs from cached zero.
     arm.enable()
     assert state.enabled[61] == 1
-    assert [(mid, payload) for mid, payload in seen if payload[:1] == b"\xf4"] == [(62, b"\xf4\x01")]
+    assert [(mid, payload) for mid, payload in seen if payload[:1] == b"\xf4"] == [
+        (62, b"\xf4\x01")
+    ]
     state.drop_enabled_reply_for.clear()
     if inactive_id is not None:
         state.enabled[inactive_id] = 0
@@ -196,8 +215,14 @@ def test_enable_retry_holds_then_releases_only_the_missed_brake(connected, inact
 
     arm.enable()
 
-    assert [(mid, payload) for mid, payload in seen if payload[:1] in (b"\x06", b"\x0a", b"\xf4")] == [
-        (61, b"\x06"), (61, b"\x0a" + state.positions[61]), (61, b"\xf4\x01"),
+    assert [
+        (mid, payload)
+        for mid, payload in seen
+        if payload[:1] in (b"\x06", b"\x0a", b"\xf4")
+    ] == [
+        (61, b"\x06"),
+        (61, b"\x0a" + state.positions[61]),
+        (61, b"\xf4\x01"),
     ]
     assert [mid for mid, payload in seen if payload == b"\x2a\x01"] == (
         [] if inactive_id is None else [inactive_id]
@@ -218,8 +243,11 @@ def test_enabled_drives_without_brake_command_cannot_admit_motion(connected, mod
     pose = Pose(x=0.01, y=0, z=0, rx=0, ry=0, rz=0)
     seen.clear()
     for operation in (
-        lambda: arm.set_angles([0.1] * 7), lambda: arm.move_j([0.1] * 7),
-        lambda: arm.move_p(pose), lambda: arm.move_l(pose), arm.home,
+        lambda: arm.set_angles([0.1] * 7),
+        lambda: arm.move_j([0.1] * 7),
+        lambda: arm.move_p(pose),
+        lambda: arm.move_l(pose),
+        arm.home,
     ):
         with pytest.raises(StateError, match="J1, J2.*brake release"):
             operation()
@@ -236,7 +264,9 @@ def test_enabled_drives_without_brake_command_cannot_admit_motion(connected, mod
 
 
 @pytest.mark.parametrize("failure", ["position_timeout", "brake_send"])
-def test_observed_disable_invalidates_old_brake_send_until_recovery(connected, failure, caplog):
+def test_observed_disable_invalidates_old_brake_send_until_recovery(
+    connected, failure, caplog
+):
     arm, _, _, state, seen = connected
     arm.enable()
     state.enabled[61] = 0
@@ -264,12 +294,16 @@ def test_observed_disable_invalidates_old_brake_send_until_recovery(connected, f
 
     seen.clear()
     arm.enable()
-    assert [(mid, payload) for mid, payload in seen if payload[:1] == b"\xf4"] == [(61, b"\xf4\x01")]
+    assert [(mid, payload) for mid, payload in seen if payload[:1] == b"\xf4"] == [
+        (61, b"\xf4\x01")
+    ]
     arm.set_angles([0.1] * 7)
     arm._can_dispatcher._last_target_receipt.result(timeout=1)
 
 
-def test_recovery_does_not_release_brake_if_drive_drops_enable_during_hold(connected, caplog):
+def test_recovery_does_not_release_brake_if_drive_drops_enable_during_hold(
+    connected, caplog
+):
     arm, _, _, state, seen = connected
     state.drop_enabled_reply_for = {61}
     arm.enable()

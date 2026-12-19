@@ -51,19 +51,21 @@ def wait_for(predicate, timeout=1):
 def test_overdue_position_and_read_tasks_keep_slot_order_across_owners(monkeypatch):
     monkeypatch.setattr(time, "monotonic", lambda: 10.0058)
     scheduler = scheduler_for(ReplyDispatcher())
-    position = PeriodicTask(.002, lambda *_: None, next_due=10.0015, clocked=True)
-    read = PeriodicTask(.002, lambda *_: None, next_due=10.001, clocked=True)
-    next_read = PeriodicTask(.002, lambda *_: None, next_due=10.0059, clocked=True)
+    position = PeriodicTask(0.002, lambda *_: None, next_due=10.0015, clocked=True)
+    read = PeriodicTask(0.002, lambda *_: None, next_due=10.001, clocked=True)
+    next_read = PeriodicTask(0.002, lambda *_: None, next_due=10.0059, clocked=True)
     scheduler._tasks = {"position": [position], "read": [next_read, read]}
     assert [task for _, _, batch in scheduler._ordered_batches() for task in batch] == [
-        read, position, next_read,
+        read,
+        position,
+        next_read,
     ]
 
 
 def test_clocked_slot_does_not_accumulate_rounding_across_a_long_pause():
     scheduler = scheduler_for(ReplyDispatcher())
     origin = 474000.000142857
-    task = PeriodicTask(.002, lambda *_: None, next_due=origin, clocked=True)
+    task = PeriodicTask(0.002, lambda *_: None, next_due=origin, clocked=True)
     for count in (0, 1, 179_999, 180_000):
         now = origin + count * task.interval_s
         due, task.next_due = scheduler._clocked_due(task, now)

@@ -417,7 +417,11 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._control_modes[i] = None
             raise
         self._control_modes[i] = next(
-            (mode for mode, value in A7liteMotor._CONTROL_MODE_MAP.items() if raw == value),
+            (
+                mode
+                for mode, value in A7liteMotor._CONTROL_MODE_MAP.items()
+                if raw == value
+            ),
             None,
         )
         return raw
@@ -453,7 +457,9 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         with self._enable_scope():
             self._require_connection()
             if getattr(self, "_enable_rollback_pending", False):
-                raise _EnableRollbackUnconfirmed("A7 Lite enable rollback is unconfirmed; call disable before enabling")
+                raise _EnableRollbackUnconfirmed(
+                    "A7 Lite enable rollback is unconfirmed; call disable before enabling"
+                )
             states = []
             for motor in self._motors:
                 try:
@@ -466,15 +472,21 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 except (TimeoutError, StateError):
                     motor._enabled = None
                     sample = motor._enable_feedback
-                    states.append((None, sample.fault_code if sample is not None else 0))
+                    states.append(
+                        (None, sample.fault_code if sample is not None else 0)
+                    )
             for motor, (_, fault) in zip(self._motors, states):
                 if fault:
-                    raise StateError(f"Motor {motor._id} fault 0x{fault:02X}; disable and reset_error before enabling")
+                    raise StateError(
+                        f"Motor {motor._id} fault 0x{fault:02X}; disable and reset_error before enabling"
+                    )
             if all(enabled is True for enabled, _ in states):
                 for i, motor in enumerate(self._motors):
                     raw = self._read_axis_run_mode(i, allow_timeout=True)
                     if raw is not None and self._control_modes[i] is None:
-                        raise StateError(f"Motor {motor._id} reports unsupported run_mode {raw}")
+                        raise StateError(
+                            f"Motor {motor._id} reports unsupported run_mode {raw}"
+                        )
                 self._require_connection()
                 if all(mode is not None for mode in self._control_modes):
                     self._requested_control_modes = list(self._control_modes)
@@ -487,13 +499,17 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             ]
             ready = set()
             changes = []
-            for i, (motor, mode, (enabled, _)) in enumerate(zip(self._motors, modes, states)):
+            for i, (motor, mode, (enabled, _)) in enumerate(
+                zip(self._motors, modes, states)
+            ):
                 raw = self._read_axis_run_mode(i, allow_timeout=True)
                 if raw is None:
                     continue
                 if raw != A7liteMotor._CONTROL_MODE_MAP[mode]:
                     if enabled is not False:
-                        raise StateError(f"Motor {motor._id}: disable before changing control modes")
+                        raise StateError(
+                            f"Motor {motor._id}: disable before changing control modes"
+                        )
                     changes.append((i, mode))
                 else:
                     ready.add(i)
@@ -524,7 +540,9 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                         motor._confirm_drive_state(False)
                     except BaseException as failure:
                         failures.append(f"motor {motor._id}: {failure}")
-                        logger.error("A7 Lite enable rollback failed for %s", failures[-1])
+                        logger.error(
+                            "A7 Lite enable rollback failed for %s", failures[-1]
+                        )
                 if failures:
                     self._enable_rollback_pending = True
                     self._pause_motion_targets()
@@ -556,7 +574,9 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._require_connection()
             states = self._read_drive_states()
             if self.is_moving() or any(enabled for enabled, _ in states):
-                raise StateError("Disable A7 Lite before reset_error; Type4 also stops the drive")
+                raise StateError(
+                    "Disable A7 Lite before reset_error; Type4 also stops the drive"
+                )
             for motor in self._motors:
                 motor.reset_error()
                 motor._confirm_drive_state(False, fault_free=True)
@@ -564,7 +584,9 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     def emergency_stop(self) -> None:
         """Cancel motion and request a hold without changing drive parameters."""
         with self._software_stop():
-            self._hold_possible_joints(lambda i, motor, mode: self._hold_joint(motor, mode))
+            self._hold_possible_joints(
+                lambda i, motor, mode: self._hold_joint(motor, mode)
+            )
 
     @staticmethod
     def _hold_position(motor):
@@ -633,7 +655,8 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._require_direct_target()
             validate_target(self, angles)
             submit_position_targets(
-                motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)
+                motor._prepare_angle(angle)
+                for motor, angle in zip(self._motors, angles)
             )
 
     @_guard_target_admission

@@ -163,7 +163,10 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
 
     def enable(self) -> None:
         with self._enable_scope():
-            if any(getattr(self, field, False) for field in ("_closed", "_closing", "_bus_error")):
+            if any(
+                getattr(self, field, False)
+                for field in ("_closed", "_closing", "_bus_error")
+            ):
                 raise StateError("A7 connection is unavailable")
             if self.is_moving():
                 raise StateError("Cannot enable A7 during an SDK motion")
@@ -210,7 +213,10 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._require_direct_target()
             validate_target(self, angles)
             submit_position_targets(
-                (motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)),
+                (
+                    motor._prepare_angle(angle)
+                    for motor, angle in zip(self._motors, angles)
+                ),
             )
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
@@ -226,7 +232,10 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 self._require_joints_ready()
             validate_target(self, angles, check_limits=check_limits)
             submit_targets(
-                (motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)),
+                (
+                    motor._prepare_angle(angle)
+                    for motor, angle in zip(self._motors, angles)
+                ),
             )
 
     def set_velocities(self, velocities: list[float]) -> None:
@@ -386,7 +395,9 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 f"angular_acceleration {angular_acceleration} out of range (0, {MOVE_L_MAX_ANGULAR_ACCELERATION}]"
             )
 
-        with self._motion_timer._stream_scope(guard=self._require_joints_ready) as active:
+        with self._motion_timer._stream_scope(
+            guard=self._require_joints_ready
+        ) as active:
             if not active:
                 return
             if current_angles is not None and current_pose is not None:

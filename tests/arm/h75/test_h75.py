@@ -74,7 +74,11 @@ def test_public_identity():
 
 
 def lifecycle_frames(arm):
-    return [(mid, payload) for mid, payload in frames(arm) if payload not in (b"\x2b", b"\x55")]
+    return [
+        (mid, payload)
+        for mid, payload in frames(arm)
+        if payload not in (b"\x2b", b"\x55")
+    ]
 
 
 def test_enable_and_brake_order(arm, monkeypatch):
@@ -115,7 +119,9 @@ def test_partial_enable_attempts_brakes_and_disable_preserving_error(arm, fail_a
     rollback = [(mid, b"\xf4\x00") for mid in attempted[:2]] + [
         (mid, b"\x2a\x00") for mid in attempted
     ]
-    assert [item for item in lifecycle_frames(arm) if item[1] in (b"\xf4\x00", b"\x2a\x00")] == rollback
+    assert [
+        item for item in lifecycle_frames(arm) if item[1] in (b"\xf4\x00", b"\x2a\x00")
+    ] == rollback
     assert all(not m.enabled for m in arm._motors)
 
 
@@ -260,7 +266,9 @@ def test_plan_failure_changes_no_profile_or_target(arm, mode):
 
 
 @pytest.mark.parametrize("mode", [ControlMode.PP, ControlMode.CSP])
-def test_cancel_linear_motion_restores_profiles_and_stops_new_targets(arm, monkeypatch, mode):
+def test_cancel_linear_motion_restores_profiles_and_stops_new_targets(
+    arm, monkeypatch, mode
+):
     configure(arm, mode)
     arm._kx.plan_move_l = lambda *a, **k: [
         SimpleNamespace(angles=[v] * 7) for v in (1e-7, 2e-7, 3e-7)
@@ -370,7 +378,8 @@ def test_mode_changed_during_ik_is_rechecked_before_point_admission(arm, monkeyp
 
 def test_enable_does_not_report_success_after_async_bus_fault(arm, monkeypatch):
     monkeypatch.setattr(
-        "linkerbot_arm.arm.h75.h75._enable_sleep", lambda _: setattr(arm, "_closed", True)
+        "linkerbot_arm.arm.h75.h75._enable_sleep",
+        lambda _: setattr(arm, "_closed", True),
     )
     with pytest.raises(StateError, match="closed"):
         arm.enable()

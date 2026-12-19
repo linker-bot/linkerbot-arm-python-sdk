@@ -19,7 +19,13 @@ def arm(request, kinetix_module):
     arm._control_mode = ControlMode.PP
     arm._control_modes = [ControlMode.PP] * 7 if cls is A7lite else None
     arm._motors = [
-        Mock(_id=mid, _enabled=True, _enable_pending=False, _enable_feedback=None, _fault_code=0)
+        Mock(
+            _id=mid,
+            _enabled=True,
+            _enable_pending=False,
+            _enable_feedback=None,
+            _fault_code=0,
+        )
         for mid in range(61, 68)
     ]
     arm._kx = SimpleNamespace(

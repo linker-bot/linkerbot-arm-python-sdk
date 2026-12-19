@@ -1,6 +1,5 @@
 """Exercise planned telemetry using the production motor frame encoders."""
 
-
 import time
 from types import SimpleNamespace
 
@@ -66,7 +65,8 @@ def commands(bus, tasks):
     before = len(bus.sent)
     for task in tasks:
         pending = (
-            task.begin(lambda: None, time.monotonic()) if task.clocked
+            task.begin(lambda: None, time.monotonic())
+            if task.clocked
             else task.begin(lambda: None)
         )
         bus._tx.drain()
@@ -79,7 +79,9 @@ def commands(bus, tasks):
 
 
 @pytest.mark.parametrize("cls", [A7, P7])
-def test_v1_plan_reads_packed_state_and_temperature_without_split_state_queries(arm_factory, cls):
+def test_v1_plan_reads_packed_state_and_temperature_without_split_state_queries(
+    arm_factory, cls
+):
     arm, bus, scheduler = arm_factory(cls)
     arm.start_polling(PollingPlan(joint_state_hz=400, temperature_hz=1))
     tasks = scheduler.tasks[arm._motors[0]]
@@ -164,14 +166,15 @@ def test_sdk_control_and_query_frames_match_slot_budget(
         task for tasks in scheduler.tasks.values() for task in tasks if task.clocked
     ]
     for cycle in range(3):
-        clock.now = epoch + cycle * .01 + interval - .00005
+        clock.now = epoch + cycle * 0.01 + interval - 0.00005
         before = len(bus.sent)
         arm.set_angles([0.1] * 7)
         target = bus._last_target_receipt
         assert not target.done() and len(bus.sent) == before
         for due, task in sorted(
             (task.next_due + i * interval, task)
-            for task in tasks for i in range(cycle * rounds + 1, (cycle + 1) * rounds + 1)
+            for task in tasks
+            for i in range(cycle * rounds + 1, (cycle + 1) * rounds + 1)
         ):
             clock.now = due + 1e-9
             receipt = task.begin(lambda: None, due)
@@ -191,7 +194,8 @@ def test_sdk_control_and_query_frames_match_slot_budget(
         for i, motor in enumerate(arm._motors):
             if cls is A7lite:
                 types = [
-                    msg.arbitration_id >> 24 for msg in frames
+                    msg.arbitration_id >> 24
+                    for msg in frames
                     if msg.arbitration_id & 255 == motor._id
                 ]
                 assert sorted(types) == [18] + [24] * (rounds - 1)
@@ -200,8 +204,11 @@ def test_sdk_control_and_query_frames_match_slot_budget(
                     bytes(msg.data) for msg in frames if msg.arbitration_id == motor._id
                 ]
                 query = (
-                    b"\x94" if cls is H75 else b"\xff" * 7 + b"\xfa"
-                    if cls is P7 and i >= 5 else b"\x08\0\0\0\0"
+                    b"\x94"
+                    if cls is H75
+                    else b"\xff" * 7 + b"\xfa"
+                    if cls is P7 and i >= 5
+                    else b"\x08\0\0\0\0"
                 )
                 assert len(data) == rounds + (cls is H75)
                 assert data.count(query) == rounds - (cls is not H75)
@@ -226,7 +233,9 @@ def test_polling_plan_rejects_invalid_rates(bad):
 
 
 @pytest.mark.parametrize("cls", [A7, P7, H75, A7lite])
-def test_only_explicit_plans_are_accepted_without_replacing_active_work(arm_factory, cls):
+def test_only_explicit_plans_are_accepted_without_replacing_active_work(
+    arm_factory, cls
+):
     arm, bus, scheduler = arm_factory(cls)
     arm.start_polling(PollingPlan(joint_state_hz=300))
     active = dict(scheduler.tasks)
@@ -254,7 +263,9 @@ def test_only_explicit_plans_are_accepted_without_replacing_active_work(arm_fact
 
 @pytest.mark.parametrize("cls", [A7, P7, H75])
 @pytest.mark.parametrize("error_type", [ValueError, KeyboardInterrupt])
-def test_partial_setup_rolls_back_slots_and_motor_tasks(arm_factory, monkeypatch, cls, error_type):
+def test_partial_setup_rolls_back_slots_and_motor_tasks(
+    arm_factory, monkeypatch, cls, error_type
+):
     arm, bus, scheduler = arm_factory(cls)
     motor = arm._motors[3]
     method = "start_polling" if cls is H75 else "_start_polling"

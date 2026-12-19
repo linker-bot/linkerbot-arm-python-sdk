@@ -46,7 +46,9 @@ class ReportingDispatcher(Dispatcher):
     def reply(self, mid):
         reply = can.Message(
             arbitration_id=(
-                (self.reply_type << 24) | (self.enabled << 23) | (mid << 8)
+                (self.reply_type << 24)
+                | (self.enabled << 23)
+                | (mid << 8)
                 | self.destination
             ),
             data=bytes.fromhex("800080008000012c"),
@@ -143,7 +145,9 @@ def test_real_control_reply_replaces_only_its_axis_and_only_once(manual_polling)
     assert poll() == ids
 
 
-def test_missing_query_does_not_hide_missing_feedback_or_reuse_late_poll(manual_polling):
+def test_missing_query_does_not_hide_missing_feedback_or_reuse_late_poll(
+    manual_polling,
+):
     arm, dispatcher, poll = manual_polling
     ids = list(range(51, 58))
     assert poll() == ids
@@ -190,7 +194,7 @@ def test_missing_slotted_type2_does_not_update_cache_and_next_slot_queries(monke
     try:
         arm.start_polling(PollingPlan(joint_state_hz=500))
         slots = dispatcher._feedback_slots
-        assert slots.interval_s == .002
+        assert slots.interval_s == 0.002
         motors = arm._motors
         old_samples = [motor._type2_sample for motor in motors]
         dispatcher.respond = False

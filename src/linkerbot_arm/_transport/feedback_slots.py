@@ -69,8 +69,10 @@ class _PositionReceipt(Future):
                 self.sent_frames += 1
                 self._last_success = result
             else:
-                self._error = self._error or error or CANError(
-                    "Scheduled position frame was not dispatched"
+                self._error = (
+                    self._error
+                    or error
+                    or CANError("Scheduled position frame was not dispatched")
                 )
             self._children -= 1
             self._complete()
@@ -177,7 +179,9 @@ class FeedbackSlots:
 
     def scheduled(self, motor):
         receipt = self._slotted_receipts.get(id(motor))
-        return receipt is not None and getattr(motor, "_target_receipt", None) is receipt
+        return (
+            receipt is not None and getattr(motor, "_target_receipt", None) is receipt
+        )
 
     def query_task(self, motor, read):
         rank = self._axes[id(motor)]
@@ -209,7 +213,9 @@ class FeedbackSlots:
             return receipt
 
         task = PeriodicTask(
-            self.interval_s, tick, clocked=True,
+            self.interval_s,
+            tick,
+            clocked=True,
             ready=(lambda: self._pending is not None) if half_step else None,
         )
         task.next_due = self.epoch + (rank + offset) * self._spacing
@@ -253,13 +259,17 @@ class FeedbackSlots:
                 window_slots = max(count, round(period / self._spacing))
             slots = {}
             for target in targets:
-                slot = start + round(self._axes[id(target.motor)] * window_slots / count)
+                slot = start + round(
+                    self._axes[id(target.motor)] * window_slots / count
+                )
                 slots[slot] = (first + slot * self._spacing, target)
             receipt = _PositionReceipt(len(slots))
             if budget is not None and max(due for due, _ in slots.values()) >= (
                 receipt.accepted_at_s + budget
             ):
-                raise TimeoutError("Position target age budget cannot reach all axis slots")
+                raise TimeoutError(
+                    "Position target age budget cannot reach all axis slots"
+                )
             plan = _PositionPlan(slots, budget, receipt)
             if in_progress:
                 if self._waiting is not None:
@@ -297,7 +307,10 @@ class FeedbackSlots:
                     expires = min(expires, plan.receipt.accepted_at_s + plan.budget)
                 error = plan.receipt.failure()
                 if error is not None or now >= expires:
-                    self._finish(plan, error or TimeoutError("Position target missed its axis slot"))
+                    self._finish(
+                        plan,
+                        error or TimeoutError("Position target missed its axis slot"),
+                    )
                     return False
                 item = plan.slots.get(slot)
                 if item is None:
@@ -305,7 +318,9 @@ class FeedbackSlots:
                 target = item[1]
                 previous = self._slotted_receipts.get(id(target.motor))
                 if previous is not None and not previous.done():
-                    self._finish(plan, TimeoutError("Previous position frame is still pending"))
+                    self._finish(
+                        plan, TimeoutError("Previous position frame is still pending")
+                    )
                     return False
                 if not plan.receipt.begin_send():
                     self._finish(plan, plan.receipt.failure())

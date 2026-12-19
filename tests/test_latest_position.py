@@ -43,7 +43,9 @@ def test_only_latest_unstarted_group_is_sent(model, feedback_hz, arm, monkeypatc
         separate = model is H75 and feedback_hz == 400
         if feedback_hz:
             slots = start_feedback_slots(
-                dispatcher, 1 / feedback_hz, arm._motors,
+                dispatcher,
+                1 / feedback_hz,
+                arm._motors,
                 layout="separate" if separate else "shared",
             )
         receipts = []
@@ -53,12 +55,14 @@ def test_only_latest_unstarted_group_is_sent(model, feedback_hz, arm, monkeypatc
         assert [r.outcome for r in receipts[:2]] == [SendOutcome.SUPERSEDED] * 2
         if feedback_hz == 400:
             tasks = (
-                scheduler.replace.call_args.args[1] if separate else
-                [slots.query_task(motor, None) for motor in arm._motors]
+                scheduler.replace.call_args.args[1]
+                if separate
+                else [slots.query_task(motor, None) for motor in arm._motors]
             )
             for due, task in sorted(
                 (task.next_due + i * slots.interval_s, task)
-                for task in tasks for i in range(4)
+                for task in tasks
+                for i in range(4)
             ):
                 clock.now = due + 1e-9
                 task.begin(None, due)
@@ -73,7 +77,9 @@ def test_only_latest_unstarted_group_is_sent(model, feedback_hz, arm, monkeypatc
         assert [m.arbitration_id for m in dispatcher.sent] == [
             m.arbitration_id for m in expected
         ]
-        assert [bytes(m.data) for m in dispatcher.sent] == [bytes(m.data) for m in expected]
+        assert [bytes(m.data) for m in dispatcher.sent] == [
+            bytes(m.data) for m in expected
+        ]
     finally:
         if slots is not None:
             slots.close()
@@ -117,7 +123,9 @@ def test_started_batch_finishes_before_latest_successor(monkeypatch, backend):
         release.set()
         assert first.result(timeout=1).outcome is SendOutcome.DISPATCHED
         assert last.result(timeout=1).outcome is SendOutcome.DISPATCHED
-        assert sent == [b"\x0a" + struct.pack("<f", x) for x in (0.1, 0.3) for _ in range(7)]
+        assert sent == [
+            b"\x0a" + struct.pack("<f", x) for x in (0.1, 0.3) for _ in range(7)
+        ]
     finally:
         release.set()
         dispatcher.stop()

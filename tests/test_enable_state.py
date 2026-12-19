@@ -127,7 +127,11 @@ class DeviceBus:
             return
         state = 1 if mid in self.invalid else 2 if self.enabled[mid] else 0
         self.reply(
-            (2 << 24) | (state << 22) | (self.faults.get(mid, 0) << 16) | (mid << 8) | 0xFD,
+            (2 << 24)
+            | (state << 22)
+            | (self.faults.get(mid, 0) << 16)
+            | (mid << 8)
+            | 0xFD,
             bytes.fromhex("80008000800000fa"),
             extended=True,
         )
@@ -183,10 +187,7 @@ def test_read_only_status_disabled_enabled_and_partial(device):
     for mid in bus.enabled:
         bus.enabled[mid] = True
     assert drive_status(arm, bus).state == "enabled"
-    assert all(
-        bytes(msg.data) in (b"\x2b", b"\xff" * 7 + b"\xfa")
-        for msg in bus.sent
-    )
+    assert all(bytes(msg.data) in (b"\x2b", b"\xff" * 7 + b"\xfa") for msg in bus.sent)
 
 
 def test_unknown_cached_flags_never_count_as_feedback(device):
@@ -344,7 +345,9 @@ def test_invalid_enable_reply_is_unknown_and_not_success(device, caplog):
     assert all(motor._enabled for motor in arm._motors[3:])
 
 
-@pytest.mark.parametrize("device", [A7, P7, H75], indirect=True, ids=["A7", "P7", "H75"])
+@pytest.mark.parametrize(
+    "device", [A7, P7, H75], indirect=True, ids=["A7", "P7", "H75"]
+)
 def test_status_timeout_does_not_erase_observed_disable(device):
     arm, bus = device
     arm.enable()
@@ -580,8 +583,10 @@ def is_position(message):
     data = bytes(message.data)
     if message.is_extended_id:
         return message.arbitration_id >> 24 == 18 and data[:2] == b"\x16\x70"
-    return len(data) == 5 and data[0] == 0x0A or (
-        len(data) == 8 and data[:7] != b"\xff" * 7
+    return (
+        len(data) == 5
+        and data[0] == 0x0A
+        or (len(data) == 8 and data[:7] != b"\xff" * 7)
     )
 
 
@@ -703,7 +708,12 @@ def test_enabled_axis_with_missing_mode_is_not_assumed_ready(device, monkeypatch
     with pytest.raises(StateError, match=r"hold unconfirmed.*J3 \(CAN ID 63\).*mode"):
         arm.emergency_stop()
     assert set(m.arbitration_id & 0xFF for m in bus.sent if is_position(m)) == {
-        61, 62, 64, 65, 66, 67,
+        61,
+        62,
+        64,
+        65,
+        66,
+        67,
     }
     assert arm.is_software_stopped()
 
@@ -728,7 +738,9 @@ def test_explicit_mode_switch_reports_missing_readback(device, monkeypatch):
     assert arm._joint_mode(2) is None
 
 
-def test_software_stop_interrupts_missing_reply_and_holds_possible_axis(device, monkeypatch):
+def test_software_stop_interrupts_missing_reply_and_holds_possible_axis(
+    device, monkeypatch
+):
     arm, bus = device
     bus.drop_enabled.add(63)
     waiting = threading.Event()
@@ -738,7 +750,8 @@ def test_software_stop_interrupts_missing_reply_and_holds_possible_axis(device, 
     def observe(message):
         original_send(message)
         if (
-            bus.enabled[63] and (message.arbitration_id & 0xFF) == 63
+            bus.enabled[63]
+            and (message.arbitration_id & 0xFF) == 63
             and (bytes(message.data) == b"\x2b" or message.arbitration_id >> 24 == 24)
         ):
             missing_queries.append(message)
@@ -757,8 +770,7 @@ def test_software_stop_interrupts_missing_reply_and_holds_possible_axis(device, 
         m.arbitration_id & 0xFF == 63 and is_position(m) for m in bus.sent
     )
     assert not any(
-        bytes(m.data) == b"\x2a\x00" or m.arbitration_id >> 24 == 4
-        for m in bus.sent
+        bytes(m.data) == b"\x2a\x00" or m.arbitration_id >> 24 == 4 for m in bus.sent
     )
     if isinstance(arm, (A7lite, H75)):
         assert not bus.enabled[64]  # Sequential enable did not reach J4.
@@ -767,7 +779,9 @@ def test_software_stop_interrupts_missing_reply_and_holds_possible_axis(device, 
 
 
 @pytest.mark.parametrize("device", [A7], indirect=True, ids=["A7"])
-def test_stop_cancels_unstarted_enable_without_cancelling_other_work(device, monkeypatch):
+def test_stop_cancels_unstarted_enable_without_cancelling_other_work(
+    device, monkeypatch
+):
     from linkerbot_transport import SendReceipt, TransmitArbiter
 
     from linkerbot_arm._transport.targets import TargetQueueMixin
@@ -831,7 +845,10 @@ def test_stop_cancels_unstarted_enable_without_cancelling_other_work(device, mon
                 bus.release.set()
             stopping.result(timeout=1)
         assert bus.enabled[61] and not any(bus.enabled[i] for i in range(62, 68))
-        assert [bytes(m.data) for m in bus.sent if m.arbitration_id == 1] == [b"block", b"read"]
+        assert [bytes(m.data) for m in bus.sent if m.arbitration_id == 1] == [
+            b"block",
+            b"read",
+        ]
         assert {m.arbitration_id for m in bus.sent if is_position(m)} == {61}
     finally:
         bus.release.set()

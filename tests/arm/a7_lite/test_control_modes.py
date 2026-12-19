@@ -25,23 +25,33 @@ def device():
     dispatcher.refuse_stop = set()
 
     def send(message):
-        comm, mid = message.arbitration_id >> 24, message.arbitration_id & 0xff
+        comm, mid = message.arbitration_id >> 24, message.arbitration_id & 0xFF
         motor = arm._motors[mid - 61]
         if comm == 24:
             state, fault = dispatcher.states[mid], dispatcher.faults[mid]
-            if mid in dispatcher.missing or (state == 2 and mid in dispatcher.drop_running):
+            if mid in dispatcher.missing or (
+                state == 2 and mid in dispatcher.drop_running
+            ):
                 return
-            motor._on_message(can.Message(
-                arbitration_id=(2 << 24) | (state << 22) | (fault << 16) | (mid << 8) | 0xFD,
-                data=bytes.fromhex("80008000800000FA"),
-            ))
+            motor._on_message(
+                can.Message(
+                    arbitration_id=(2 << 24)
+                    | (state << 22)
+                    | (fault << 16)
+                    | (mid << 8)
+                    | 0xFD,
+                    data=bytes.fromhex("80008000800000FA"),
+                )
+            )
         elif comm == 17:
             register = struct.unpack_from("<H", message.data)[0]
             assert register == 0x7005
-            motor._on_message(can.Message(
-                arbitration_id=(17 << 24) | (mid << 8) | 0xFD,
-                data=struct.pack("<HHI", register, 0, dispatcher.modes[mid]),
-            ))
+            motor._on_message(
+                can.Message(
+                    arbitration_id=(17 << 24) | (mid << 8) | 0xFD,
+                    data=struct.pack("<HHI", register, 0, dispatcher.modes[mid]),
+                )
+            )
         elif comm == 18 and message.data[:2] == b"\x05\x70":
             dispatcher.modes[mid] = message.data[4]
         elif comm == 3:
@@ -97,7 +107,10 @@ def test_mode_transition_writes_only_changed_modes_without_stopping(device):
     arm.set_control_modes(modes)
     sent = writes(dispatcher)
     assert [m.arbitration_id for m in sent] == [0x1200FD3D, 0x1200FD3E]
-    assert [struct.unpack("<HHI", bytes(m.data)) for m in sent] == [(0x7005, 0, 0), (0x7005, 0, 5)]
+    assert [struct.unpack("<HHI", bytes(m.data)) for m in sent] == [
+        (0x7005, 0, 0),
+        (0x7005, 0, 5),
+    ]
     modes[0] = ControlMode.PP
     snapshot = arm.control_modes
     snapshot[1] = ControlMode.PP
@@ -156,14 +169,18 @@ def test_explicit_clear_while_stopped_and_missing_state(device):
     assert not writes(dispatcher)
     dispatcher.missing.clear()
     arm.reset_error()
-    assert [(m.arbitration_id >> 24, bytes(m.data)) for m in writes(dispatcher)] == [(4, b"\x01" + bytes(7))] * 7
+    assert [(m.arbitration_id >> 24, bytes(m.data)) for m in writes(dispatcher)] == [
+        (4, b"\x01" + bytes(7))
+    ] * 7
 
 
 def test_enable_timeout_warns_and_continues_other_motors(device, caplog):
     arm, dispatcher = device
     dispatcher.drop_running.add(62)
     assert arm.enable() is None
-    assert [(m.arbitration_id >> 24, m.arbitration_id & 0xff) for m in writes(dispatcher)] == [(3, mid) for mid in range(61, 68)]
+    assert [
+        (m.arbitration_id >> 24, m.arbitration_id & 0xFF) for m in writes(dispatcher)
+    ] == [(3, mid) for mid in range(61, 68)]
     assert "motor 62" in caplog.text
     assert arm._motors[1]._enabled is None
     assert all(m._enabled for m in arm._motors[2:])
@@ -174,7 +191,9 @@ def test_partial_enable_preserves_running_motor_and_enables_remaining(device):
     arm, dispatcher = device
     dispatcher.states[67] = 2
     arm.enable()
-    assert [(m.arbitration_id >> 24, m.arbitration_id & 0xff) for m in writes(dispatcher)] == [(3, mid) for mid in range(61, 67)]
+    assert [
+        (m.arbitration_id >> 24, m.arbitration_id & 0xFF) for m in writes(dispatcher)
+    ] == [(3, mid) for mid in range(61, 67)]
 
 
 @pytest.mark.parametrize(
@@ -249,7 +268,9 @@ def test_csp_stream_and_speed_limit_use_separate_registers(device):
 
 def test_mixed_stream_enforces_joint_limits_before_any_send(device):
     arm, dispatcher = device
-    enable_in_modes(arm, dispatcher, [ControlMode.MIT, ControlMode.CSP] + [ControlMode.PP] * 5)
+    enable_in_modes(
+        arm, dispatcher, [ControlMode.MIT, ControlMode.CSP] + [ControlMode.PP] * 5
+    )
     with pytest.raises(ValidationError):
         arm.stream_joint_targets([0.0] * 6 + [1.1])
     dispatcher.send.assert_not_called()

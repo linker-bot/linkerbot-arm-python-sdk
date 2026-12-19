@@ -133,8 +133,11 @@ def test_enable_reseeds_cancelled_pending_position(arm, monkeypatch):
         monkeypatch.setattr(motor, "disable", disabled)
         monkeypatch.setattr(motor, "_request_enable", enabled)
         monkeypatch.setattr(
-            motor, "_query_enable_state",
-            lambda timeout_s, motor=motor: JointEnableState(motor._id, motor._enabled, time.monotonic()),
+            motor,
+            "_query_enable_state",
+            lambda timeout_s, motor=motor: JointEnableState(
+                motor._id, motor._enabled, time.monotonic()
+            ),
         )
         monkeypatch.setattr(motor, "_read_enabled", lambda motor=motor: motor._enabled)
         monkeypatch.setattr(motor, "lock_brake", lambda: None)

@@ -277,7 +277,9 @@ class H75Motor(_MotorEnableFeedback):
         for mode, value in _CONTROL_MODE_MAP.items():
             if value == raw:
                 return mode
-        raise StateError(f"{describe_motor(self._id)} reports unsupported mode 0x{raw:02X}")
+        raise StateError(
+            f"{describe_motor(self._id)} reports unsupported mode 0x{raw:02X}"
+        )
 
     def _on_message(self, msg: can.Message) -> None:
         if (
@@ -300,8 +302,10 @@ class H75Motor(_MotorEnableFeedback):
             if len(msg.data) not in (2, 3, 5, 8):
                 return
         elif (
-            cmd not in (
-                InternalSensorType.HANDSHAKE, InternalSensorType.ENABLED,
+            cmd
+            not in (
+                InternalSensorType.HANDSHAKE,
+                InternalSensorType.ENABLED,
                 InternalSensorType.CONTROL_MODE,
             )
             and len(msg.data) < 5
@@ -313,11 +317,14 @@ class H75Motor(_MotorEnableFeedback):
                 # A status read may observe a drive disabled outside this SDK.
                 # Don't acquire the motion lock from the CAN receive thread.
                 self._last_disabled_at = max(self._last_disabled_at, received)
-            self._publish_enable_feedback(JointEnableState(
-                self._id, bool(msg.data[1]) if msg.data[1] in (0, 1) else None,
-                received,
-                error=None if msg.data[1] in (0, 1) else "Invalid enable state",
-            ))
+            self._publish_enable_feedback(
+                JointEnableState(
+                    self._id,
+                    bool(msg.data[1]) if msg.data[1] in (0, 1) else None,
+                    received,
+                    error=None if msg.data[1] in (0, 1) else "Invalid enable state",
+                )
+            )
         with self._relays_lock:
             relay = self._read_relays.get(cmd)
         if relay is not None:
@@ -348,11 +355,13 @@ class H75Motor(_MotorEnableFeedback):
             current=current * (self._current_full_scale_a / 16384), timestamp=now
         )
         received = feedback_received_at()
-        self._motion_feedback.update({
-            SensorType.POSITION: (self._angle.angle, received),
-            SensorType.VELOCITY: (self._velocity.velocity, received),
-            SensorType.CURRENT: (self._current.current, received),
-        })
+        self._motion_feedback.update(
+            {
+                SensorType.POSITION: (self._angle.angle, received),
+                SensorType.VELOCITY: (self._velocity.velocity, received),
+                SensorType.CURRENT: (self._current.current, received),
+            }
+        )
         self._combined_received_at = received
         if (notify := self._snapshot_received) is not None:
             notify(self)
@@ -438,7 +447,9 @@ class H75Motor(_MotorEnableFeedback):
             after = time.monotonic()
             value = self._read_register(InternalSensorType.ENABLED, timeout_s)[0]
             if value not in (0, 1):
-                raise StateError(f"Motor {self._id} returned invalid enable state {value}")
+                raise StateError(
+                    f"Motor {self._id} returned invalid enable state {value}"
+                )
             sample = self._enable_feedback
             if sample is None or sample.received_at < after:
                 raise StateError(f"Motor {self._id} has no fresh enable feedback")
@@ -693,7 +704,9 @@ class H75Motor(_MotorEnableFeedback):
             relay = self._get_relay(_COMBINED_QUERY)
             slots = active_feedback_slots(self._dispatcher)
             message = can.Message(
-                arbitration_id=self._id, data=bytes([_COMBINED_QUERY]), is_extended_id=False
+                arbitration_id=self._id,
+                data=bytes([_COMBINED_QUERY]),
+                is_extended_id=False,
             )
             warned = False
 
@@ -717,7 +730,8 @@ class H75Motor(_MotorEnableFeedback):
                 return self._begin_poll(relay, _COMBINED_QUERY, notify)
 
             task = (
-                slots.query_task(self, begin_combined) if slots is not None
+                slots.query_task(self, begin_combined)
+                if slots is not None
                 else PeriodicTask(combined_interval_s, begin_combined)
             )
             self._combined_received_at = None
@@ -743,7 +757,10 @@ class H75Motor(_MotorEnableFeedback):
             if combined_interval_s is not None and sensor_type in phases:
                 # Use the current in 0x94 unless a higher independent rate
                 # was requested. Position and velocity remain combined.
-                if sensor_type != SensorType.CURRENT or interval_s >= combined_interval_s:
+                if (
+                    sensor_type != SensorType.CURRENT
+                    or interval_s >= combined_interval_s
+                ):
                     continue
             cmd = int(sensor_type)
             relay = self._get_relay(cmd)

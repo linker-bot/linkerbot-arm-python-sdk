@@ -205,7 +205,9 @@ class A7liteMotor(_MotorEnableFeedback):
         try:
             return self._read_register(0x7005, timeout_s=0.1)[0]
         except TimeoutError as error:
-            raise ArmTimeoutError(f"Motor {self._id} run_mode read timed out") from error
+            raise ArmTimeoutError(
+                f"Motor {self._id} run_mode read timed out"
+            ) from error
 
     def _query_drive_state(self, timeout_s: float = 0.1) -> tuple[bool, int]:
         """Read a new status using the same report-OFF request as polling."""
@@ -217,7 +219,9 @@ class A7liteMotor(_MotorEnableFeedback):
             if sample is not None and sample[0] >= after:
                 _, state, fault = sample
                 if state not in (0, 2):
-                    raise StateError(f"Motor {self._id} drive state {state} is not stopped or enabled")
+                    raise StateError(
+                        f"Motor {self._id} drive state {state} is not stopped or enabled"
+                    )
                 return state == 2, fault
             if time.monotonic() >= deadline:
                 raise ArmTimeoutError(f"Motor {self._id} drive state read timed out")
@@ -232,7 +236,10 @@ class A7liteMotor(_MotorEnableFeedback):
             if sample is not None:
                 if sample.is_fresh():
                     return sample
-                if sample.enabled is None and time.monotonic() - sample.received_at <= 0.5:
+                if (
+                    sample.enabled is None
+                    and time.monotonic() - sample.received_at <= 0.5
+                ):
                     return sample
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -262,7 +269,9 @@ class A7liteMotor(_MotorEnableFeedback):
             if actual == enabled and (not fault_free or not fault):
                 return
         expected = "enabled" if enabled else "stopped"
-        raise StateError(f"Motor {self._id} did not confirm {expected} (fault 0x{fault:02X})")
+        raise StateError(
+            f"Motor {self._id} did not confirm {expected} (fault 0x{fault:02X})"
+        )
 
     def enable(self) -> None:
         with self._enable_command(True):
@@ -513,9 +522,13 @@ class A7liteMotor(_MotorEnableFeedback):
             # Publish the sequence and receive time together for the poll worker.
             self._type2_sample = (self._type2_sample[0] + 1, received)
         if (arb_id & 0xFF) == _MASTER_ID:
-            self._publish_enable_feedback(JointEnableState(
-                self._id, state == 2 if state in (0, 2) else None,
-                received, self._fault_code,
-                None if state in (0, 2) else f"Unsupported drive state {state}",
-            ))
+            self._publish_enable_feedback(
+                JointEnableState(
+                    self._id,
+                    state == 2 if state in (0, 2) else None,
+                    received,
+                    self._fault_code,
+                    None if state in (0, 2) else f"Unsupported drive state {state}",
+                )
+            )
             self._drive_status = (received, state, self._fault_code)

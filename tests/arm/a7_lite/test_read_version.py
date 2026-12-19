@@ -8,10 +8,10 @@ import can
 import pytest
 
 from linkerbot_arm.arm.a7_lite.motor import (
-    A7liteMotor,
-    CommType,
     _APP_CODE_VERSION_INDEX,
     _MASTER_ID,
+    A7liteMotor,
+    CommType,
 )
 from linkerbot_arm.exceptions import StateError
 from tests.test_transport_frames import FakeDispatcher

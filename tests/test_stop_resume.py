@@ -145,7 +145,9 @@ def test_timed_out_stop_hold_cannot_dispatch_later(arm_factory):
 
 
 @pytest.mark.parametrize("cls", [A7, A7lite, P7])
-@pytest.mark.parametrize("failure", ["stale", "disabled", "fault", "worker", "disconnected"])
+@pytest.mark.parametrize(
+    "failure", ["stale", "disabled", "fault", "worker", "disconnected"]
+)
 def test_resume_rejects_unready_state_without_movement(arm_factory, cls, failure):
     arm, d = arm_factory(cls)
     arm.emergency_stop()
@@ -226,7 +228,8 @@ def test_p7_partial_hold_preserves_heartbeat_only_for_confirmed_axis(arm_factory
     absent._heartbeat_once(None)
     absent._feedback_query_receipt.result(timeout=1)
     assert [bytes(message.data) for message in d.sent] == [
-        healthy._build_ptm_frame(0.0, 0.0), b"\xff" * 7 + b"\xfa",
+        healthy._build_ptm_frame(0.0, 0.0),
+        b"\xff" * 7 + b"\xfa",
     ]
 
 

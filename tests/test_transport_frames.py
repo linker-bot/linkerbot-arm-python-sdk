@@ -41,11 +41,13 @@ class FakeDispatcher:
         elif len(data) == 2 and data[0] == 0x07:
             self.mode_by_id[message.arbitration_id] = data[1]
         elif data == b"\x55":
-            self.feedback(can.Message(
-                arbitration_id=message.arbitration_id,
-                is_extended_id=False,
-                data=bytes([0x55, self.mode_by_id.get(message.arbitration_id, 6)]),
-            ))
+            self.feedback(
+                can.Message(
+                    arbitration_id=message.arbitration_id,
+                    is_extended_id=False,
+                    data=bytes([0x55, self.mode_by_id.get(message.arbitration_id, 6)]),
+                )
+            )
         elif data == b"\x2b":
             self.feedback(
                 can.Message(

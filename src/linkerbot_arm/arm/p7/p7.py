@@ -290,7 +290,10 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._require_direct_target()
             validate_target(self, angles)
             submit_position_targets(
-                (motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)),
+                (
+                    motor._prepare_angle(angle)
+                    for motor, angle in zip(self._motors, angles)
+                ),
             )
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
@@ -502,7 +505,9 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
     ) -> None:
         # V2 joints require host interpolation; retain synchronous streaming
         # even when blocking=False, which only omits the final settling wait.
-        with self._motion_timer._stream_scope(guard=self._require_joints_ready) as active:
+        with self._motion_timer._stream_scope(
+            guard=self._require_joints_ready
+        ) as active:
             if not active:
                 return
             self._execute_joint_target(target_joints, blocking=blocking)
@@ -572,7 +577,9 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         current_angles: list[float] | None = None,
         blocking: bool = True,
     ) -> None:
-        with self._motion_timer._stream_scope(guard=self._require_joints_ready) as active:
+        with self._motion_timer._stream_scope(
+            guard=self._require_joints_ready
+        ) as active:
             if not active:
                 return
             angles = self.get_angles() if current_angles is None else current_angles
@@ -609,7 +616,9 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 f"angular_acceleration {angular_acceleration} out of range (0, {MOVE_L_MAX_ANGULAR_ACCELERATION}]"
             )
 
-        with self._motion_timer._stream_scope(guard=self._require_joints_ready) as active:
+        with self._motion_timer._stream_scope(
+            guard=self._require_joints_ready
+        ) as active:
             if not active:
                 return
             if current_angles is not None and current_pose is not None:

@@ -76,7 +76,9 @@ class _LatestPositionBatch:
     def dispatch(self, send_frame):
         with self._lock:
             if self._cancelled:
-                raise _MotionTargetCancelled("Position target replaced by a new command")
+                raise _MotionTargetCancelled(
+                    "Position target replaced by a new command"
+                )
             self._started = True
         for frame in self.frames:
             receipt = send_frame(frame)
@@ -169,7 +171,9 @@ class TargetQueueMixin:
                             while not receipt.done() and time.monotonic() < deadline:
                                 _enable_sleep(_ENABLE_WAIT_SLICE_S)
                             _check_enable()
-                        result = receipt.result(timeout=max(0.0, deadline - time.monotonic()))
+                        result = receipt.result(
+                            timeout=max(0.0, deadline - time.monotonic())
+                        )
                         if result.outcome is not SendOutcome.DISPATCHED:
                             raise CANError("Stop hold was not dispatched")
                         self._held_motor_ids.update(motor_ids)
@@ -179,9 +183,13 @@ class TargetQueueMixin:
                         if not report_failures:
                             raise
                         ids = ", ".join(map(str, motor_ids))
-                        failures.append(f"CAN ID {ids}: {error or 'dispatch timed out'}")
+                        failures.append(
+                            f"CAN ID {ids}: {error or 'dispatch timed out'}"
+                        )
                 if report_failures and failures:
-                    raise StateError("Position hold unconfirmed: " + "; ".join(failures))
+                    raise StateError(
+                        "Position hold unconfirmed: " + "; ".join(failures)
+                    )
                 self._hold_ready = not failures
             finally:
                 self._hold_owner = None
@@ -190,8 +198,13 @@ class TargetQueueMixin:
 
     def resume_motion_targets(self, *, require_hold=False, motor_ids=()):
         with self._target_lock:
-            if require_hold and self._motion_paused and (
-                not self._hold_ready or not self._held_motor_ids.issuperset(motor_ids)
+            if (
+                require_hold
+                and self._motion_paused
+                and (
+                    not self._hold_ready
+                    or not self._held_motor_ids.issuperset(motor_ids)
+                )
             ):
                 raise StateError(
                     "Position hold was not dispatched; retry emergency_stop() "
@@ -242,9 +255,13 @@ class TargetQueueMixin:
                         _check_enable()
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
-                            raise ReceiptTimeoutError("physical backend did not complete")
+                            raise ReceiptTimeoutError(
+                                "physical backend did not complete"
+                            )
                         self._checked_condition.wait(
-                            remaining if stopped is None else min(remaining, _ENABLE_WAIT_SLICE_S)
+                            remaining
+                            if stopped is None
+                            else min(remaining, _ENABLE_WAIT_SLICE_S)
                         )
                     _check_enable()
                     if self._checked_error is not None:
@@ -252,8 +269,10 @@ class TargetQueueMixin:
             except _EnableInterrupted as error:
                 try:
                     self._tx.cancel_endpoint(
-                        "arm", _MotionTargetCancelled("Enable interrupted"),
-                        receipts=(receipt,), timeout_s=_ENABLE_WAIT_SLICE_S,
+                        "arm",
+                        _MotionTargetCancelled("Enable interrupted"),
+                        receipts=(receipt,),
+                        timeout_s=_ENABLE_WAIT_SLICE_S,
                     )
                 except TransportTimeoutError:
                     # A claimed CAN write cannot be retracted. A subsequent
@@ -269,7 +288,9 @@ class TargetQueueMixin:
         except QueueFullError as error:
             raise queue.Full() from error
         except (ReceiptTimeoutError, TransportTimeoutError) as error:
-            raise _CheckedSendTimeout(f"Lifecycle CAN send timed out: {error}") from error
+            raise _CheckedSendTimeout(
+                f"Lifecycle CAN send timed out: {error}"
+            ) from error
         except TransportError as error:
             raise CANError(str(error)) from error
         except Exception as error:
@@ -308,8 +329,11 @@ class TargetQueueMixin:
             # queue-age policy may not reject a measured-position hold.
             budget = self._max_target_age_s if enforce_age and not holding else None
             deadline = (
-                self._hold_deadline if holding else
-                None if budget is None else time.monotonic() + budget
+                self._hold_deadline
+                if holding
+                else None
+                if budget is None
+                else time.monotonic() + budget
             )
             frames = (target.message for target in targets)
             stopped = _active_enable.get()
@@ -319,7 +343,9 @@ class TargetQueueMixin:
             receipt = self._queue_position_frames(frames, deadline, budget)
             self._track_motion_receipt(receipt)
             if holding:
-                self._hold_receipts.append((receipt, tuple(t.motor._id for t in targets)))
+                self._hold_receipts.append(
+                    (receipt, tuple(t.motor._id for t in targets))
+                )
             # Every parameter/model was constructed before admission. Neither
             # rejected batches nor failed encodings modify accepted-target state.
             for target in targets:
@@ -485,7 +511,9 @@ def submit_targets(targets, *, enforce_age=True, use_feedback_slot=False, latest
                     slots.submit(targets)
                     dispatcher._cancel_unstarted_latest_position()
             except _MotionTargetCancelled as error:
-                raise StateError("Motion stopped; call resume() before new targets") from error
+                raise StateError(
+                    "Motion stopped; call resume() before new targets"
+                ) from error
         elif latest:
             dispatcher.send_latest_targets(targets)
         else:
@@ -577,7 +605,9 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
         sample = getattr(motor, "_enable_feedback", None)
         if sample is not None and sample.enabled is False:
             return False
-        return getattr(motor, "_enabled", False) or getattr(motor, "_enable_seen_active", False)
+        return getattr(motor, "_enabled", False) or getattr(
+            motor, "_enable_seen_active", False
+        )
 
     def _joint_mode(self, i):
         verified = getattr(self, "_verified_control_modes", None)
@@ -598,11 +628,14 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
     def _joint_motion_block(self, i, *, position=True):
         motor = self._motors[i]
         sample = getattr(motor, "_enable_feedback", None)
-        if getattr(motor, "_fault_code", 0) or (sample is not None and sample.fault_code):
+        if getattr(motor, "_fault_code", 0) or (
+            sample is not None and sample.fault_code
+        ):
             return "faulted"
         enabled = getattr(motor, "_enabled", False)
         if (
-            enabled is None or getattr(motor, "_enable_pending", False)
+            enabled is None
+            or getattr(motor, "_enable_pending", False)
             or (sample is not None and sample.enabled is None)
         ):
             return "enable_unconfirmed"
@@ -623,7 +656,10 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
         if (
             getattr(self, "_closed", False)
             or getattr(self, "_bus_error", None) is not None
-            or (getattr(self, "_closing", False) and not self._motion_timer._is_worker_thread())
+            or (
+                getattr(self, "_closing", False)
+                and not self._motion_timer._is_worker_thread()
+            )
         ):
             raise StateError("Arm connection is unavailable")
         messages = {
@@ -639,7 +675,9 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
         for i in indices:
             reason = self._joint_motion_block(i, position=position)
             if reason:
-                raise StateError(f"J{i + 1} motor {self._motors[i]._id} {messages[reason]}")
+                raise StateError(
+                    f"J{i + 1} motor {self._motors[i]._id} {messages[reason]}"
+                )
 
     def _hold_possible_joints(self, hold):
         with self._holding_targets(report_failures=True) as failures:
@@ -693,7 +731,9 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
     def _holding_targets(self, *, report_failures=False):
         dispatcher = getattr(self, "_can_dispatcher", None)
         if isinstance(dispatcher, TargetQueueMixin):
-            with dispatcher.hold_motion_targets(report_failures=report_failures) as failures:
+            with dispatcher.hold_motion_targets(
+                report_failures=report_failures
+            ) as failures:
                 yield failures
         else:
             failures = []
@@ -711,7 +751,8 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
                 return
             if isinstance(dispatcher, TargetQueueMixin):
                 dispatcher.resume_motion_targets(
-                    require_hold=require_hold, motor_ids=(motor._id for motor in self._motors)
+                    require_hold=require_hold,
+                    motor_ids=(motor._id for motor in self._motors),
                 )
             timer._halted = False
 
@@ -733,7 +774,9 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
             try:
                 position = motor.angle.angle
             except AttributeError as error:
-                raise StateError(f"Motor {motor._id} position feedback is unavailable") from error
+                raise StateError(
+                    f"Motor {motor._id} position feedback is unavailable"
+                ) from error
             if not math.isfinite(position):
                 raise StateError(f"Motor {motor._id} position is non-finite")
             return position
@@ -764,7 +807,9 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
     def set_joint_angles(self, angles: Mapping[int, float]) -> None:
         """Send PP/CSP positions in radians only to the named joints (J1 = 1)."""
         if not isinstance(angles, Mapping) or not angles:
-            raise ValidationError("angles must be a nonempty mapping of joint numbers to radians")
+            raise ValidationError(
+                "angles must be a nonempty mapping of joint numbers to radians"
+            )
         with self._motion_timer._lock:
             indices, values = [], []
             for joint, angle in angles.items():
@@ -775,7 +820,9 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
                         raise ValueError("non-finite angle")
                     struct.pack("<f", angle)
                 except (TypeError, ValueError, OverflowError, struct.error) as error:
-                    raise ValidationError(f"J{joint} angle must be a finite float32 value") from error
+                    raise ValidationError(
+                        f"J{joint} angle must be a finite float32 value"
+                    ) from error
                 indices.append(joint - 1)
                 values.append(float(angle))
             self._require_direct_target(indices)
@@ -785,8 +832,12 @@ class ArmMotionQueueMixin(_ArmEnableStateMixin):
             for i, angle in zip(indices, values):
                 lo, hi = limits[i]
                 if not lo <= angle <= hi:
-                    raise ValidationError(f"J{i + 1} angle {angle} rad outside [{lo}, {hi}]")
-            submit_targets(self._motors[i]._prepare_angle(a) for i, a in zip(indices, values))
+                    raise ValidationError(
+                        f"J{i + 1} angle {angle} rad outside [{lo}, {hi}]"
+                    )
+            submit_targets(
+                self._motors[i]._prepare_angle(a) for i, a in zip(indices, values)
+            )
 
     def resume(self) -> None:
         """Reopen target admission without writing to any drive or replaying targets."""

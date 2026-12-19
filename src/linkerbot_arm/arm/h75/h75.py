@@ -235,7 +235,11 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
 
     def _joint_motion_block(self, i, *, position=True):
         reason = super()._joint_motion_block(i, position=position)
-        if reason is None and i in BRAKE_JOINT_INDICES and not self._motors[i]._brake_release_sent:
+        if (
+            reason is None
+            and i in BRAKE_JOINT_INDICES
+            and not self._motors[i]._brake_release_sent
+        ):
             return "brake_release_pending"
         return reason
 
@@ -307,7 +311,9 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         motor.set_control_mode(mode)
         actual = self._read_axis_mode(i, allow_timeout=allow_timeout)
         if actual is not None and actual != mode:
-            raise StateError(f"Motor {motor._id} did not confirm control mode {mode.name}")
+            raise StateError(
+                f"Motor {motor._id} did not confirm control mode {mode.name}"
+            )
         return actual is not None
 
     def enable(self) -> None:
@@ -318,7 +324,9 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         with self._enable_scope():
             self._require_connection()
             if getattr(self, "_enable_rollback_pending", False):
-                raise _EnableRollbackUnconfirmed("H75 enable rollback is unconfirmed; call disable before enabling")
+                raise _EnableRollbackUnconfirmed(
+                    "H75 enable rollback is unconfirmed; call disable before enabling"
+                )
             enabled = []
             for motor in self._motors:
                 try:
@@ -328,12 +336,15 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     enabled.append(None)
             if all(state is True for state in enabled):
                 modes = [
-                    self._read_axis_mode(i, allow_timeout=True) for i in range(len(self._motors))
+                    self._read_axis_mode(i, allow_timeout=True)
+                    for i in range(len(self._motors))
                 ]
                 known = {mode for mode in modes if mode is not None}
                 if len(known) > 1:
                     self._control_mode = None
-                    raise StateError("H75 drives report different modes; disable before configuring")
+                    raise StateError(
+                        "H75 drives report different modes; disable before configuring"
+                    )
                 self._require_connection()
                 if known:
                     self._control_mode = known.pop()
@@ -359,7 +370,9 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     if actual_mode is None:
                         continue
                     if actual_mode != mode:
-                        raise StateError(f"Motor {motor._id}: disable before changing control mode")
+                        raise StateError(
+                            f"Motor {motor._id}: disable before changing control mode"
+                        )
                     ready.add(i)
                 for i in disabled:
                     self._motors[i].reset_error()
@@ -398,7 +411,9 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 if failures and isinstance(error, Exception):
                     raise _EnableRollbackUnconfirmed(
                         f"H75 enable failed: {error}; rollback unconfirmed: "
-                        + "; ".join(f"{joint}: {failure}" for joint, failure in failures)
+                        + "; ".join(
+                            f"{joint}: {failure}" for joint, failure in failures
+                        )
                     ) from error
                 raise
             return True
@@ -427,7 +442,8 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 except (TimeoutError, StateError) as error:
                     logger.warning(
                         "%s brake release deferred; holding position unavailable: %s",
-                        describe_motor(motor._id), error,
+                        describe_motor(motor._id),
+                        error,
                     )
                     continue
                 target = motor._prepare_angle(angle)
@@ -437,7 +453,9 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     continue
             feedback = motor._enable_feedback
             if feedback is None or feedback.enabled is not True:
-                _warn_enable(motor, "drive enable was not confirmed before brake release")
+                _warn_enable(
+                    motor, "drive enable was not confirmed before brake release"
+                )
                 continue
             motor.release_brake()
             released = True
@@ -457,7 +475,9 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             except BaseException as error:
                 failed_brakes.add(i)
                 errors.append((f"joint {i + 1} brake", error))
-                logger.error("H75 joint %d brake failed; skipping its disable: %s", i + 1, error)
+                logger.error(
+                    "H75 joint %d brake failed; skipping its disable: %s", i + 1, error
+                )
         for i in indices:
             if i in failed_brakes:
                 continue
@@ -488,15 +508,17 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         """Cancel motion and request a hold using fresh measured positions."""
         with self._software_stop():
             self._hold_possible_joints(
-                lambda i, motor, mode: motor.set_angle(motor._fresh_position(
-                    max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=False
-                ))
+                lambda i, motor, mode: motor.set_angle(
+                    motor._fresh_position(
+                        max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=False
+                    )
+                )
             )
 
     def _prepare_position_hold(self, i, motor):
-        return motor._prepare_angle(motor._fresh_position(
-            max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=False
-        ))
+        return motor._prepare_angle(
+            motor._fresh_position(max_age_s=_HOLD_MAX_FEEDBACK_AGE_S, complete=False)
+        )
 
     def set_angles(self, angles: list[float]) -> None:
         """Stream a seven-joint PP/CSP target; replace any unstarted target."""
@@ -517,7 +539,11 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._submit_angles(angles, check_limits=check_limits)
 
     def _submit_angles(
-        self, angles, *, check_limits=True, use_feedback_slot=False,
+        self,
+        angles,
+        *,
+        check_limits=True,
+        use_feedback_slot=False,
     ):
         """Submit an admitted, complete position target under the motion lock."""
         self._motion_timer._require_admission()

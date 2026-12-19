@@ -31,9 +31,9 @@ class ProfileDispatcher:
         reply = can.Message(
             arbitration_id=message.arbitration_id,
             is_extended_id=False,
-            data=b"\x2b\x01" if command == 0x2B else (
-                bytes([command]) + struct.pack("<f", values.get(command, 1.0))
-            ),
+            data=b"\x2b\x01"
+            if command == 0x2B
+            else (bytes([command]) + struct.pack("<f", values.get(command, 1.0))),
         )
         for callback in self.callbacks:
             callback(reply)
@@ -72,7 +72,13 @@ def test_stationary_motor_uses_profile_register_for_duration(monkeypatch):
 def arm(request):
     arm = request.param.__new__(request.param)
     arm._motors = [
-        Mock(_id=mid, _enabled=True, _enable_pending=False, _enable_feedback=None, _fault_code=0)
+        Mock(
+            _id=mid,
+            _enabled=True,
+            _enable_pending=False,
+            _enable_feedback=None,
+            _fault_code=0,
+        )
         for mid in range(61, 68)
     ]
     arm._control_mode = ControlMode.PP

@@ -536,7 +536,9 @@ def test_lite_failed_stop_preserves_enable_and_continues_other_joints(
     motor.disable = Mock(
         side_effect=RuntimeError("fallback failure") if fallback_failure else disable
     )
-    with pytest.raises(StateError, match=r"hold unconfirmed.*J1 \(CAN ID 61\)") as raised:
+    with pytest.raises(
+        StateError, match=r"hold unconfirmed.*J1 \(CAN ID 61\)"
+    ) as raised:
         arm.emergency_stop()
     if failure == "hold_send":
         assert str(original) in str(raised.value)

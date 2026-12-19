@@ -17,7 +17,13 @@ def rig(request, monkeypatch, kinetix_module):
     ArmKinetix = kinetix_module.ArmKinetix
     arm = request.param.__new__(request.param)
     arm._motors = [
-        Mock(_id=mid, _enabled=True, _enable_pending=False, _enable_feedback=None, _fault_code=0)
+        Mock(
+            _id=mid,
+            _enabled=True,
+            _enable_pending=False,
+            _enable_feedback=None,
+            _fault_code=0,
+        )
         for mid in range(61, 68)
     ]
     arm._control_mode = ControlMode.PP
