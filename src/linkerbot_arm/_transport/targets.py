@@ -7,7 +7,7 @@ import threading
 import time
 from concurrent.futures import TimeoutError as ReceiptTimeoutError
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from linkerbot_transport import SendOutcome, TransmitArbiter, TransmitHealth
 from linkerbot_transport.errors import QueueFullError, TransportError
@@ -29,6 +29,35 @@ class PreparedTarget:
 
     def commit(self):
         self.motor.__dict__.update(self.updates)
+
+
+@dataclass(slots=True)
+class _LatestPositionBatch:
+    """One keyed-latest arbiter job, dispatched as a contiguous position group."""
+
+    frames: tuple
+    sent_frames: int = 0
+    _started: bool = False
+    _cancelled: bool = False
+    _lock: object = field(default_factory=threading.Lock)
+
+    def cancel_unstarted(self):
+        # A caller changing lanes must not wait for physical I/O.
+        with self._lock:
+            if not self._started:
+                self._cancelled = True
+
+    def dispatch(self, send_frame):
+        with self._lock:
+            if self._cancelled:
+                raise _MotionTargetCancelled("Position target replaced by a new command")
+            self._started = True
+        for frame in self.frames:
+            receipt = send_frame(frame)
+            if receipt.result().outcome is not SendOutcome.DISPATCHED:
+                raise CANError("Position frame was not dispatched")
+            self.sent_frames += 1
+        return receipt
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +86,7 @@ class TargetQueueMixin:
         self._target_lock = threading.RLock()
         self._max_target_age_s = None
         self._last_target_receipt = None
+        self._latest_position = None
         self._checked_condition = threading.Condition()
         self._checked_error = None
         self._motion_paused = False
@@ -176,7 +206,7 @@ class TargetQueueMixin:
     def set_motion_queue_policy(self, *, max_target_age_s=None):
         """Opt in to rejecting stale queues and expiring unstarted targets.
 
-        None preserves capacity-only admission. Control/configuration messages
+        None disables the optional age limit. Control/configuration messages
         are never discarded by this policy; close always remains available.
         """
         if max_target_age_s is not None and (
@@ -201,6 +231,7 @@ class TargetQueueMixin:
                 # A direct move/hold must not be followed by an older target
                 # waiting to enter the FIFO at the next feedback round.
                 self._feedback_slots.cancel_pending(cancel_queued=True)
+            self._cancel_unstarted_latest_position()
             budget = self._max_target_age_s if enforce_age else None
             deadline = None if budget is None else time.monotonic() + budget
             receipt = self._queue_position_frames(
@@ -216,6 +247,45 @@ class TargetQueueMixin:
                 target.motor._target_receipt = receipt
             self._last_target_receipt = receipt
             return receipt
+
+    @staticmethod
+    def _dispatch_arm_work(work, send_frame):
+        if isinstance(work, _LatestPositionBatch):
+            return work.dispatch(send_frame)
+        return send_frame(work)
+
+    def _cancel_unstarted_latest_position(self):
+        # Caller holds the target lock. The transport still owns its receipt;
+        # dispatch of the invalidated job cannot write any motor frames.
+        if self._latest_position is not None:
+            self._latest_position[1].cancel_unstarted()
+
+    def send_latest_targets(self, targets):
+        with self._target_lock:
+            if self._motion_paused:
+                raise StateError("Motion stopped; call resume() before new targets")
+            budget = self._max_target_age_s
+            deadline = None if budget is None else time.monotonic() + budget
+            batch = _LatestPositionBatch(tuple(target.message for target in targets))
+            try:
+                receipt = self._tx.submit_latest(
+                    batch,
+                    endpoint_id="arm",
+                    command_family="joint-position",
+                    deadline_at_s=deadline,
+                )
+            except QueueFullError as error:
+                raise queue.Full() from error
+            except TransportTimeoutError as error:
+                raise TimeoutError(str(error)) from error
+            except TransportError as error:
+                raise CANError(*error.args) from error
+            self._track_motion_receipt(receipt)
+            for target in targets:
+                target.commit()
+                target.motor._target_receipt = receipt
+            self._latest_position = receipt, batch
+            self._last_target_receipt = receipt
 
     def _queue_position_frames(self, frames, deadline, budget):
         try:
@@ -272,14 +342,21 @@ class TargetQueueMixin:
         with self._target_lock:
             budget = self._max_target_age_s
             receipt = self._last_target_receipt
+            latest = self._latest_position
+            batch = latest[1] if latest and latest[0] is receipt else None
         error = receipt.exception() if receipt is not None and receipt.done() else None
         # Receipt state is read without holding the admission lock.
+        sent_frames = frame_count = 0
+        if batch is not None:
+            sent_frames, frame_count = batch.sent_frames, len(batch.frames)
+        elif receipt is not None:
+            sent_frames, frame_count = receipt.sent_frames, receipt.frame_count
         return MotionQueueHealth(
             queue=self._tx.get_health(),
             max_target_age_s=budget,
             last_outcome=None if receipt is None else receipt.outcome,
-            last_sent_frames=0 if receipt is None else receipt.sent_frames,
-            last_frame_count=0 if receipt is None else receipt.frame_count,
+            last_sent_frames=sent_frames,
+            last_frame_count=frame_count,
             last_error=None if error is None else str(error),
         )
 
@@ -296,7 +373,7 @@ def send_checked(dispatcher, message):
         dispatcher.send(message)
 
 
-def submit_targets(targets, *, enforce_age=True, use_feedback_slot=False):
+def submit_targets(targets, *, enforce_age=True, use_feedback_slot=False, latest=False):
     """Dispatch prevalidated targets, using native batching when available."""
     targets = tuple(targets)
     if not targets:
@@ -315,11 +392,13 @@ def submit_targets(targets, *, enforce_age=True, use_feedback_slot=False):
             and slots.interval_s <= 0.01
         ):
             try:
-                slots.submit(targets)
+                with dispatcher._target_lock:
+                    slots.submit(targets)
+                    dispatcher._cancel_unstarted_latest_position()
             except _MotionTargetCancelled as error:
-                raise StateError(
-                    "Motion stopped; call resume() before new targets"
-                ) from error
+                raise StateError("Motion stopped; call resume() before new targets") from error
+        elif latest:
+            dispatcher.send_latest_targets(targets)
         else:
             dispatcher.send_targets(targets, enforce_age=enforce_age)
     else:
@@ -328,6 +407,11 @@ def submit_targets(targets, *, enforce_age=True, use_feedback_slot=False):
         for target in targets:
             dispatcher.send(target.message)
             target.commit()
+
+
+def submit_position_targets(targets):
+    """Submit a stream target; use feedback slots when available."""
+    submit_targets(targets, use_feedback_slot=True, latest=True)
 
 
 def start_feedback_slots(dispatcher, interval_s, motors, *, layout="shared"):

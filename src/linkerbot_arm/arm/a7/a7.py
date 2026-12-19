@@ -11,6 +11,7 @@ from linkerbot_arm._transport.targets import (
     ArmMotionQueueMixin,
     start_feedback_slots,
     stop_feedback_slots,
+    submit_position_targets,
     submit_targets,
 )
 from linkerbot_arm.arm.a7.consts import (
@@ -210,16 +211,12 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     raise errors[0]
 
     def set_angles(self, angles: list[float]) -> None:
-        """Submit one seven-joint position target in radians, without planning."""
+        """Stream a seven-joint target in radians; replace any unstarted target."""
         with self._motion_timer._lock:
             self._require_direct_target()
             validate_target(self, angles)
-            submit_targets(
-                (
-                    motor._prepare_angle(angle)
-                    for motor, angle in zip(self._motors, angles)
-                ),
-                use_feedback_slot=True,
+            submit_position_targets(
+                (motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)),
             )
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
@@ -233,11 +230,7 @@ class A7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 raise StateError("Motion stopped; call resume() before new targets")
             validate_target(self, angles, check_limits=check_limits)
             submit_targets(
-                (
-                    motor._prepare_angle(angle)
-                    for motor, angle in zip(self._motors, angles)
-                ),
-                use_feedback_slot=not self._motion_timer._is_worker_thread(),
+                (motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)),
             )
 
     def set_velocities(self, velocities: list[float]) -> None:

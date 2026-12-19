@@ -18,7 +18,9 @@ class Dispatcher(TargetQueueMixin):
         self.sent = []
         self.entered = threading.Event()
         self.release = threading.Event()
-        self._tx = TransmitArbiter(self.dispatch)
+        self._tx = TransmitArbiter(
+            lambda work: self._dispatch_arm_work(work, self.dispatch)
+        )
         self._tx.open(generation=1)
 
     def subscribe(self, callback):
@@ -70,8 +72,8 @@ def test_stop_discards_targets_retains_queries_and_resume_never_replays(
     arm, d = arm_factory(cls)
     d.send(can.Message(arbitration_id=1, data=b"block"))
     assert d.entered.wait(1)
-    arm._motors[0].set_angle(0.5)
-    cancelled = arm._motors[0]._target_receipt
+    arm.set_angles([0.5] * 7)
+    cancelled = d._last_target_receipt
     d.send(can.Message(arbitration_id=1, data=b"read"))
     errors = []
 

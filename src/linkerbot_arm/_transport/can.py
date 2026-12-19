@@ -131,7 +131,7 @@ class ManagedCANDispatcher(TargetQueueMixin):
         self._send_errors = 0
         self._transport = None
         self._tx = TransmitArbiter(
-            self._dispatch,
+            lambda work: self._dispatch_arm_work(work, self._dispatch),
             fifo_capacity=self.SEND_QUEUE_SIZE,
             join_timeout_s=self.JOIN_TIMEOUT_S,
         )

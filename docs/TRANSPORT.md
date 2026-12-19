@@ -87,21 +87,19 @@ arm.start_polling(PollingPlan(joint_state_hz=400, current_hz=50, temperature_hz=
 
 ## 整组目标与可选时延背压
 
-A7、A7lite、P7、H75 先完成整组位置校验和编码。联合反馈周期不超过 10 ms 时，外部
-`set_angles()` 登记目标后立即返回，后台按轴分别准入 FIFO。已经开始的一组会继续完成，
-最多保留一个后续目标；新提交可以覆盖尚未开始的目标。应用应按自己的控制节拍提交。
-总线阻塞、超时或取消可能只发出部分关节帧。出现异常后不要把一组位置视为已全部执行；
-`get_motion_health()` 提供实际发送帧数和组结果。停止时丢弃未发的位置目标，不丢读取和配置。
+四款机械臂的 `set_angles()` 都先校验并编码全组目标，再立即返回。
+已开始发送的组正常完成；最多保留一个待发组，更新的目标可覆盖它。联合反馈周期不超过
+10 ms 时按轴使用现有反馈时隙；低频反馈或未启用轮询时，由发送线程连续派发一组七轴帧。
+这两种调度使用相同的覆盖规则。停止运动会取消未发送的位置目标，保留读取和配置。
+停止或重配轮询时，随旧时隙安排的目标仍会被取消。
 
-不经过流式时隙的调用，包括 SDK 自有运动、停机保持、A7 Lite 的 `set_mits()` 以及未开启
-高频联合反馈的调用，保留整组 FIFO 准入。空间不足时整组抛 `queue.Full`，缓存不更新；
-组内帧连续派发，遇物理失败仍可能只发出前缀。
-普通 FIFO 批次默认只按容量准入；流式位置帧另有自己的时隙截止时间。应用还可设置
-更严格的目标年龄预算（秒）：
+SDK 自有轨迹、停机保持等有序操作仍使用整组 FIFO，空间不足时抛 `queue.Full`。
+组内发送若遇总线错误，可能只有部分关节帧发出；`get_motion_health()` 可读取发送结果和帧数。
+可设置目标年龄预算（秒）：
 
 ```python
 arm.set_motion_queue_policy(max_target_age_s=0.02)
-arm._set_angles([0.0] * 7)  # 原调用与 None 返回值保持不变
+arm.set_angles([0.0] * 7)
 health = arm.get_motion_health()  # 只读本地状态，不发查询帧
 print(health.queue.oldest_pending_age_s, health.queue.pending_fifo)
 print(health.queue.rejected_stale, health.queue.expired, health.last_error)
@@ -111,13 +109,15 @@ arm.set_motion_queue_policy(max_target_age_s=None)  # 后续提交恢复容量�
 - 普通 FIFO 准入时，若队列或正在发送的工作已达预算，新的整组目标抛 arm `TimeoutError`；调用方应处理
   该异常和 `queue.Full`，暂停目标生产或降低提交速率，避免持续积累时延。
 - 已接纳、尚未开始发送的普通 FIFO 目标组若超过预算，整组失败且零帧发送。开始后不会因截止时间
-  只发一半；物理故障或关闭仍可能中止剩余帧。因此预算约束的是开始发送前的年龄，
-  不承诺整个组的完成时刻。流式位置帧的预算约束到各轴各自的发送准入，
+  只发一半；物理故障或关闭仍可能中止剩余帧。不使用反馈时隙的 `set_angles()` 同样只在整组
+  开始前检查目标年龄；一个排队较久的目标仍可被更新的目标覆盖。使用反馈时隙时，
+  预算约束到各轴各自的发送准入，
   若预算一开始就不足以覆盖所有轴的时隙，整组直接拒绝。修改策略不追溯已有目标。
 - `last_outcome`、`last_sent_frames`、`last_frame_count`、`last_error` 描述最后一次已接纳的
   目标提交。`set_angles()` 返回 `None` 表示目标已登记；通过健康状态观察异步发送结果。
   `queue.failed`、`queue.expired` 为累计计数，可发现后续提交覆盖之前的失败。
-- `pending_fifo` 按帧计数；`in_flight_frames` 是当前正在处理的一组的总帧数。
+- `pending_fifo` 按帧计数；`pending_latest` 中一个非时隙位置任务代表整组，实际发送进度
+  看 `last_sent_frames` 和 `last_frame_count`。
   `accepted/dispatched/failed/expired` 按 FIFO 提交计数；流式排程逐轴提交，普通批次一组记一次。
 - 使能、失能、模式、标定、查询和单电机停止/保持命令继续使用普通 FIFO，不受目标年龄
   策略丢弃。P7 心跳仅重发已成功发送的目标，跳过仍在等待或已失败的目标；过期后需

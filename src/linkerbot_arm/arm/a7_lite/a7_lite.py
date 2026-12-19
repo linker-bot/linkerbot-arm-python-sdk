@@ -21,6 +21,7 @@ from linkerbot_arm._transport.targets import (
     send_checked,
     start_feedback_slots,
     stop_feedback_slots,
+    submit_position_targets,
     submit_targets,
 )
 from linkerbot_arm.arm.a7_lite.consts import (
@@ -587,12 +588,15 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             _point_target_arm.reset(previous)
 
     def set_angles(self, angles: list[float]) -> None:
-        """Submit one seven-joint position target in radians in PP or CSP."""
+        """Stream a seven-joint PP/CSP target; replace any unstarted target."""
         with self._motion_timer._lock:
             self._require_direct_target()
             if ControlMode.MIT in self._modes_or_pp():
                 raise StateError("Use stream_joint_targets() for MIT joints")
-            self._set_angles(angles)
+            validate_target(self, angles)
+            submit_position_targets(
+                motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)
+            )
 
     @_guard_target_admission
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:

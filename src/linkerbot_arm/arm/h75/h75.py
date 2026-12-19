@@ -373,7 +373,7 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             )
 
     def set_angles(self, angles: list[float]) -> None:
-        """Submit one seven-joint position target in radians in PP or CSP."""
+        """Stream a seven-joint PP/CSP target; replace any unstarted target."""
         with self._motion_timer._lock:
             self._require_point_mode()
             self._require_direct_target()
@@ -412,6 +412,7 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             (m._prepare_angle(a) for m, a in zip(self._motors, angles)),
             enforce_age=not hold,
             use_feedback_slot=use_feedback_slot,
+            latest=use_feedback_slot,
         )
 
     def _require_parameter_write(self):

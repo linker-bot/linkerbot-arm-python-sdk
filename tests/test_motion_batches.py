@@ -27,7 +27,7 @@ class QueuedDispatcher(TargetQueueMixin):
         self._init_target_queue()
         self.sent = []
         self._tx = TransmitArbiter(
-            self.dispatch,
+            lambda work: self._dispatch_arm_work(work, self.dispatch),
             fifo_capacity=capacity,
             mode=TransmitMode.CALLER,
             **({} if clock is None else {"monotonic": clock}),

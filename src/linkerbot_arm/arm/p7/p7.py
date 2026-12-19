@@ -13,6 +13,7 @@ from linkerbot_arm._transport.targets import (
     ArmMotionQueueMixin,
     start_feedback_slots,
     stop_feedback_slots,
+    submit_position_targets,
     submit_targets,
 )
 from linkerbot_arm.arm.a7.motor import A7Motor, SensorType
@@ -290,16 +291,12 @@ class P7(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     raise errors[0]
 
     def set_angles(self, angles: list[float]) -> None:
-        """Submit one seven-joint position target in radians, without planning."""
+        """Stream a seven-joint target in radians; replace any unstarted target."""
         with self._motion_timer._lock:
             self._require_direct_target()
             validate_target(self, angles)
-            submit_targets(
-                (
-                    motor._prepare_angle(angle)
-                    for motor, angle in zip(self._motors, angles)
-                ),
-                use_feedback_slot=True,
+            submit_position_targets(
+                (motor._prepare_angle(angle) for motor, angle in zip(self._motors, angles)),
             )
 
     def _set_angles(self, angles: list[float], *, check_limits: bool = True) -> None:
