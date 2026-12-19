@@ -55,7 +55,7 @@ export LINKERBOT_ARM_SRC=/absolute/path/to/linkerbot-arm-python-sdk/src
 
 ROS 2 收到新的完整七轴快照时发布 JointState。独立健康检查报告缺失或过期字段，并在已使能时请求软件停止。反馈恢复后可继续发布，运动仍需显式恢复。
 
-SDK 保留原始主机接收时间；重复缓存不刷新年龄。ROS2 时间戳保守映射最老发布字段，不是硬件同步采样时间。数组接口 `get_angles()` / `get_velocities()` / `get_torques()` 仍保留缓存读取，但不保证新鲜度。详见[反馈接口](FEEDBACK.md)。
+SDK 快照保留最早的主机接收时刻；重复读取缓存不刷新接收时间。ROS 2 消息时间戳的时钟域以[适配器的反馈文档](https://github.com/linker-bot/linkerbot-arm-ros2-sdk/blob/main/docs/feedback.md)为准。数组接口 `get_angles()` / `get_velocities()` / `get_torques()` 仍保留缓存读取，但不保证新鲜度。详见[反馈接口](FEEDBACK.md)。
 
 ROS2 环境检查脚本会验证 ROS 导入、SDK 能力和六个 URDF FK，不创建设备或打开 CAN：
 
