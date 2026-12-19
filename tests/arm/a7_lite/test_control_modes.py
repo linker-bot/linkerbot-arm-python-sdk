@@ -174,6 +174,26 @@ def test_explicit_clear_while_stopped_and_missing_state(device):
     ] * 7
 
 
+def test_drive_state_query_requires_new_report_in_same_clock_tick(device, monkeypatch):
+    from linkerbot_arm._transport.reception import reception_time
+    from linkerbot_arm.arm.a7_lite import motor as lite_motor
+
+    arm, dispatcher = device
+    motor = arm._motors[0]
+    tick = lite_motor.time.monotonic()
+    wall_clock = lite_motor.time.time
+    monkeypatch.setattr(
+        lite_motor, "time", SimpleNamespace(monotonic=lambda: tick, time=wall_clock)
+    )
+    with reception_time(tick):
+        assert motor._query_drive_state(timeout_s=0) == (False, 0)
+        dispatcher.states[61] = 2
+        assert motor._query_drive_state(timeout_s=0) == (True, 0)
+        dispatcher.missing.add(61)
+        with pytest.raises(TimeoutError, match="Motor 61 drive state"):
+            motor._query_drive_state(timeout_s=0)
+
+
 def test_enable_timeout_warns_and_continues_other_motors(device, caplog):
     arm, dispatcher = device
     dispatcher.drop_running.add(62)
