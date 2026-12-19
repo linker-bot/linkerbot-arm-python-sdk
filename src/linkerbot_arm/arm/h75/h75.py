@@ -759,8 +759,8 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
         """Plan and stream a line without changing the drive's PP profile.
 
         Joint limits retime the entire line together. PP always uses cached
-        drive limits; optional host limits can only tighten them. CSP can use
-        explicit host limits without reading or writing PP parameters.
+        drive limits; optional host limits can only tighten them. CSP uses
+        the same per-axis speed caps even without explicit joint parameters.
         """
         for name, value, maximum in (
             ("max_velocity", max_velocity, MOVE_L_MAX_MAX_VELOCITY),
@@ -845,12 +845,21 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 validate_target(self, current_angles)
                 current_pose = self._kx.forward_kinematics(current_angles)
 
+            # With no CSP overrides, use the default per-axis speed caps.
+            # The stream waits at least one full planning interval per point.
+            planning_profiles = profiles
+            if planning_profiles is None:
+                planning_profiles = (
+                    [motor.config.max_velocity for motor in self._motors],
+                    None,
+                    None,
+                )
             waypoints, summary = plan_bounded_linear(
                 self,
                 current_pose,
                 current_angles,
                 target_pose,
-                profiles=profiles,
+                profiles=planning_profiles,
                 max_velocity=max_velocity,
                 acceleration=acceleration,
                 max_angular_velocity=max_angular_velocity,

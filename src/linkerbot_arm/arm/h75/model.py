@@ -47,7 +47,7 @@ class H75MotorConfig:
 
     @property
     def max_velocity(self) -> float:
-        """Joint rad/s at normalized PP velocity 1; not a safe operating rating."""
+        """Joint rad/s cap shared by PP encoding and host motion planning."""
         return (
             self.rpm_full_scale
             * 2
