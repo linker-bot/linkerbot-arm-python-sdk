@@ -70,14 +70,18 @@ from linkerbot_arm.arm.common._stream import (
     wait_target_delivery,
 )
 from linkerbot_arm.comm import CanInterface, CANMessageDispatcher
-from linkerbot_arm.exceptions import StateError, ValidationError
+from linkerbot_arm.exceptions import (
+    StateError,
+    ValidationError,
+    _EnableRollbackUnconfirmed,
+)
 from linkerbot_arm.feedback import ArmFeedback, read_feedback
 from linkerbot_arm.motion_timer import CancellableHomeMixin, MotionTimer
 from linkerbot_arm.periodic import PeriodicTask, scheduler_for
 from linkerbot_arm.polling import PollingPlan, _validate_polling_plan
 from linkerbot_arm.snapshot import _ArmSnapshotMixin
 
-from .motor import A7liteMotor
+from .motor import _REPORT_OFF, A7liteMotor
 
 logger = logging.getLogger(__name__)
 _CSP_START_TOLERANCE_RAD = 0.01
@@ -196,7 +200,7 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                 can.Message(
                     arbitration_id=(24 << 24) | (0xFD << 8) | motor._id,
                     is_extended_id=True,
-                    data=bytes.fromhex("0102030405060000"),
+                    data=_REPORT_OFF,
                 )
                 for motor in self._motors
             )
@@ -376,21 +380,11 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._motion_timer._wait_worker_done(report_error=True)
 
     def set_control_mode(self, mode: ControlMode) -> None:
-        """Set all joints to the same ``run_mode`` (RS00 ``0x7005``).
-
-        Per RS00 manual, control mode must not be switched while motors are
-        running: this method sends stop (Type4) on every joint before writing
-        the new mode. Call :meth:`enable` afterwards to re-enter Motor mode.
-        """
+        """Set all joints to the same mode; disable explicitly to change modes."""
         self.set_control_modes([mode] * len(self._motors))
 
-    @_guard_parameters
     def set_control_modes(self, modes: list[ControlMode]) -> None:
-        """Set per-joint ``run_mode`` (RS00 ``0x7005``).
-
-        Allows mixing ``PP`` / ``MIT`` / ``CSP`` across joints. Stops every
-        joint before writing modes. Call :meth:`enable` afterwards.
-        """
+        """Set PP/MIT/CSP per joint. Matching modes need no write or stop."""
         n = len(self._motors)
         if len(modes) != n:
             raise ValueError(f"modes count must be {n}, got {len(modes)}")
@@ -400,42 +394,119 @@ class A7lite(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     "A7lite only supports ControlMode.PP, ControlMode.MIT, "
                     f"and ControlMode.CSP, got joint {i}={mode!r}"
                 )
-        # Stop before switching (RS00: 运行时不可切换控制方式)
-        for motor in self._motors:
-            motor.disable()
-        for motor, mode in zip(self._motors, modes):
-            motor.set_control_mode(mode)
+        with self._motion_timer._lock:
+            self._require_connection()
+            self._configure_modes(modes)
+
+    def _read_drive_states(self) -> list[tuple[bool, int]]:
+        return [motor._query_drive_state() for motor in self._motors]
+
+    def _configure_modes(self, modes, states=None):
+        values = A7liteMotor._CONTROL_MODE_MAP
+        changes = [
+            (motor, mode)
+            for motor, mode in zip(self._motors, modes)
+            if motor._read_run_mode() != values[mode]
+        ]
+        if changes:
+            if states is None:
+                states = self._read_drive_states()
+            if self.is_moving() or any(enabled for enabled, _ in states):
+                raise StateError("Disable A7 Lite before changing control modes")
+            self._control_modes = None
+            for motor, mode in changes:
+                motor.set_control_mode(mode)
+                if motor._read_run_mode() != values[mode]:
+                    raise StateError(f"Motor {motor._id} did not confirm run_mode {mode.name}")
         self._control_modes = list(modes)
 
     def enable(self) -> None:
+        """Enable stopped drives without clearing faults or sending a stop frame."""
+        self._enable_checked()
+
+    def _enable_checked(self) -> bool:
         with self._motion_timer._lock:
             self._require_connection()
+            if getattr(self, "_enable_rollback_pending", False):
+                raise _EnableRollbackUnconfirmed("A7 Lite enable rollback is unconfirmed; call disable before enabling")
+            states = self._read_drive_states()
+            enabled_ids = [m._id for m, (enabled, _) in zip(self._motors, states) if enabled]
+            if enabled_ids and len(enabled_ids) != len(self._motors):
+                raise StateError(f"A7 Lite is partially enabled (motor IDs {enabled_ids}); disable before enabling")
+            for motor, (_, fault) in zip(self._motors, states):
+                if fault:
+                    raise StateError(f"Motor {motor._id} fault 0x{fault:02X}; disable and reset_error before enabling")
+            if enabled_ids:
+                values = {raw: mode for mode, raw in A7liteMotor._CONTROL_MODE_MAP.items()}
+                modes = []
+                for motor in self._motors:
+                    raw = motor._read_run_mode()
+                    if raw not in values:
+                        raise StateError(f"Motor {motor._id} reports unsupported run_mode {raw}")
+                    modes.append(values[raw])
+                self._require_connection()
+                self._control_modes = modes
+                return False
             if self.is_moving():
                 raise StateError("Cannot enable while a motion is still active")
-            with self._holding_targets():
-                self.reset_error()
-                self.set_control_modes(self._modes_or_pp())
+            self._motion_timer.cancel()
+            self._configure_modes(self._modes_or_pp(), states)
+            if self._motion_timer._halted or self._has_cancelled_motion_target():
                 # When reenabling after disable, seed the drives from measured
                 # position so an unfinished pre-stop command cannot take over.
-                if self._motion_timer._halted or self._has_cancelled_motion_target():
+                with self._holding_targets():
                     self._hold_all_joints()
+            attempted = []
+            try:
                 for motor in self._motors:
+                    attempted.append(motor)
                     motor.enable()
-                time.sleep(0.1)
+                    motor._confirm_drive_state(True, fault_free=True)
+                self._require_connection()
+            except BaseException as error:
+                failures = []
+                for motor in attempted:
+                    try:
+                        motor.disable()
+                        motor._confirm_drive_state(False)
+                    except BaseException as failure:
+                        failures.append(f"motor {motor._id}: {failure}")
+                        logger.error("A7 Lite enable rollback failed for %s", failures[-1])
+                if failures:
+                    self._enable_rollback_pending = True
+                    self._pause_motion_targets()
+                if failures and isinstance(error, Exception):
+                    raise _EnableRollbackUnconfirmed(
+                        f"A7 Lite enable failed: {error}; rollback unconfirmed: "
+                        + "; ".join(failures)
+                    ) from error
+                raise
+            return True
 
     def disable(self) -> None:
         with self._motion_timer._lock:
             was_halted = getattr(self._motion_timer, "_halted", False)
             self._pause_motion_targets()
             disable_motors(self._motors)
+            if getattr(self, "_enable_rollback_pending", False):
+                for motor in self._motors:
+                    motor._confirm_drive_state(False)
+                self._enable_rollback_pending = False
             if not was_halted:
                 self._release_motion_targets()
 
     # def get_error(self) -> A7liteError: ...
 
     def reset_error(self) -> None:
-        for motor in self._motors:
-            motor.reset_error()
+        """Clear faults only when all drives are stopped (RS00 Type4 is a stop)."""
+        with self._motion_timer._lock:
+            self._require_connection()
+            states = self._read_drive_states()
+            if self.is_moving() or any(enabled for enabled, _ in states):
+                raise StateError("Disable A7 Lite before reset_error; Type4 also stops the drive")
+            for motor in self._motors:
+                motor.reset_error()
+                motor._confirm_drive_state(False, fault_free=True)
 
     def emergency_stop(self) -> None:
         """Cancel motion and request a hold without changing drive parameters."""

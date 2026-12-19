@@ -12,6 +12,7 @@ from linkerbot_arm import CANError, StateError, TimeoutError
 from linkerbot_arm._transport.can import ManagedCANDispatcher
 from linkerbot_arm.arm.h75 import H75Motor
 from linkerbot_arm.comm.can import CANMessageDispatcher
+from linkerbot_arm.exceptions import _EnableRollbackUnconfirmed
 from tests.arm.h75.test_h75 import arm as arm
 from tests.arm.h75.test_h75 import configure
 from tests.test_motion_batches import QueuedDispatcher
@@ -35,8 +36,8 @@ def connected(request, arm, monkeypatch):
     dispatcher = (
         adapter if request.param == "dispatcher" else adapter._transport._dispatcher
     )
-    state = SimpleNamespace(fail=None, refuse_enable=False, drop_enable_reply=False)
-    seen, enabled = [], {}
+    state = SimpleNamespace(fail=None, refuse_enable=False, drop_enable_reply=False, missing=None)
+    seen, enabled, modes = [], {}, {}
     stopped = threading.Event()
     send = dispatcher._bus.send
 
@@ -56,9 +57,17 @@ def connected(request, arm, monkeypatch):
             seen.append((message.arbitration_id, data))
             if len(data) == 2 and data[0] == 0x2A:
                 enabled[message.arbitration_id] = 0 if state.refuse_enable else data[1]
+            elif len(data) == 2 and data[0] == 0x07:
+                modes[message.arbitration_id] = data[1]
+            elif data == b"\x55":
+                peer.send(can.Message(
+                    arbitration_id=message.arbitration_id,
+                    is_extended_id=False,
+                    data=bytes([0x55, modes.get(message.arbitration_id, 6)]),
+                ))
             elif data == b"\x2b":
                 value = enabled.get(message.arbitration_id, 0)
-                if not (state.drop_enable_reply and value):
+                if message.arbitration_id != state.missing and not (state.drop_enable_reply and value):
                     peer.send(
                         can.Message(
                             arbitration_id=message.arbitration_id,
@@ -92,10 +101,9 @@ def test_enable_readback_precedes_every_brake_release(connected):
     arm, _, _, _, seen = connected
     arm.enable()
     for mid in (61, 62):
+        enable = seen.index((mid, b"\x2a\x01"))
         assert (
-            seen.index((mid, b"\x2a\x01"))
-            < seen.index((mid, b"\x2b"))
-            < seen.index((mid, b"\xf4\x01"))
+            enable < seen.index((mid, b"\x2b"), enable) < seen.index((mid, b"\xf4\x01"))
         )
     assert all(m.enabled for m in arm._motors)
     arm.disable()
@@ -117,6 +125,7 @@ def test_enable_failure_never_releases_brakes(connected, failure):
     with pytest.raises(expected):
         arm.enable()
     assert not any(data == b"\xf4\x01" for _, data in seen)
+    assert [(mid, frame) for mid, frame in seen if frame == b"\x2a\x00"] == [(61, b"\x2a\x00")]
     assert arm._control_mode is None
     assert all(not m.enabled for m in arm._motors)
 
@@ -127,9 +136,30 @@ def test_fatal_tx_callback_does_not_block_checked_send_on_motion_lock(connected)
     adapter.MAX_CONSECUTIVE_ERRORS = 1
     dispatcher._max_consecutive_errors = 1
     started = time.monotonic()
-    with pytest.raises(CANError):
+    with pytest.raises(_EnableRollbackUnconfirmed, match="joint 1 brake") as failure:
         arm.enable()
+    assert isinstance(failure.value.__cause__, CANError)
     assert time.monotonic() - started < 0.5
+
+
+def test_repeated_enable_and_partial_state_only_read(connected):
+    arm, _, _, state, seen = connected
+    arm.enable()
+    seen.clear()
+    assert arm._enable_checked() is False
+    assert len(seen) == 14 and {data for _, data in seen} == {b"\x2b", b"\x55"}
+
+    arm._motors[0].disable()
+    seen.clear()
+    with pytest.raises(StateError, match="partially enabled"):
+        arm.enable()
+    assert len(seen) == 7 and {data for _, data in seen} == {b"\x2b"}
+
+    state.missing = 63
+    seen.clear()
+    with pytest.raises(TimeoutError, match="0x2B read timed out"):
+        arm.enable()
+    assert seen == [(mid, b"\x2b") for mid in (61, 62, 63)]
 
 
 def test_timed_out_unstarted_lifecycle_frame_expires_before_dispatch():

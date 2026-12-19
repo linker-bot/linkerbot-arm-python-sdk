@@ -33,10 +33,13 @@ from linkerbot_arm.arm.common.model import (
     VelocityState,
 )
 from linkerbot_arm.comm import CANMessageDispatcher
+from linkerbot_arm.exceptions import StateError
+from linkerbot_arm.exceptions import TimeoutError as ArmTimeoutError
 from linkerbot_arm.feedback import JointFeedback
 from linkerbot_arm.relay import DataRelay
 
 _MASTER_ID = 0xFD
+_REPORT_OFF = bytes.fromhex("0102030405060000")
 
 
 class CommType(int, Enum):
@@ -76,6 +79,7 @@ class A7liteMotor:
         self._feedback = JointFeedback()
         self._snapshot_received = None
         self._type2_sample: tuple[int, float | None] = (0, None)
+        self._drive_status: tuple[float, int, int] | None = None
         self._id = id
         self._dispatcher = dispatcher
         self._angle: AngleState
@@ -187,6 +191,44 @@ class A7liteMotor:
 
     def set_control_mode(self, mode: ControlMode) -> None:
         self._write_register_u32(0x7005, self._CONTROL_MODE_MAP[mode])
+
+    def _read_run_mode(self) -> int:
+        try:
+            return self._read_register(0x7005, timeout_s=0.1)[0]
+        except TimeoutError as error:
+            raise ArmTimeoutError(f"Motor {self._id} run_mode read timed out") from error
+
+    def _query_drive_state(self, timeout_s: float = 0.1) -> tuple[bool, int]:
+        """Read a new status using the same report-OFF request as polling."""
+        after = time.monotonic()
+        self._send_checked(CommType.Type24, _REPORT_OFF)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            sample = self._drive_status
+            if sample is not None and sample[0] >= after:
+                _, state, fault = sample
+                if state not in (0, 2):
+                    raise StateError(f"Motor {self._id} drive state {state} is not stopped or enabled")
+                return state == 2, fault
+            if time.monotonic() >= deadline:
+                raise ArmTimeoutError(f"Motor {self._id} drive state read timed out")
+            time.sleep(0.001)
+
+    def _confirm_drive_state(self, enabled: bool, *, fault_free: bool = False) -> None:
+        # Type2 frames aren't tagged with their originating request. If a
+        # queued poll observed the transition too early, re-read once without
+        # repeating the actuator command.
+        for attempt in range(2):
+            try:
+                actual, fault = self._query_drive_state()
+            except ArmTimeoutError:
+                if attempt == 0:
+                    continue
+                raise
+            if actual == enabled and (not fault_free or not fault):
+                return
+        expected = "enabled" if enabled else "stopped"
+        raise StateError(f"Motor {self._id} did not confirm {expected} (fault 0x{fault:02X})")
 
     def enable(self) -> None:
         self._send_checked(CommType.Type3, bytes(8))
@@ -392,7 +434,8 @@ class A7liteMotor:
         if comm_type == CommType.Type2 and (arb_id & 0xFF) != _MASTER_ID:
             return
 
-        self._enabled = ((arb_id >> 22) & 3) == 2
+        state = (arb_id >> 22) & 3
+        self._enabled = state == 2
         self._fault_code = (arb_id >> 16) & 63
         received = feedback_received_at()
         now = time.time()
@@ -419,3 +462,5 @@ class A7liteMotor:
         if comm_type == CommType.Type2:
             # Publish the sequence and receive time together for the poll worker.
             self._type2_sample = (self._type2_sample[0] + 1, received)
+        if (arb_id & 0xFF) == _MASTER_ID:
+            self._drive_status = (received, state, self._fault_code)

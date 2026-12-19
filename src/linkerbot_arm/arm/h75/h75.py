@@ -46,7 +46,11 @@ from linkerbot_arm.arm.h75.consts import (
     NUM_JOINTS,
 )
 from linkerbot_arm.comm import CanInterface, CANMessageDispatcher
-from linkerbot_arm.exceptions import StateError, ValidationError
+from linkerbot_arm.exceptions import (
+    StateError,
+    ValidationError,
+    _EnableRollbackUnconfirmed,
+)
 from linkerbot_arm.feedback import ArmFeedback
 from linkerbot_arm.motion_timer import CancellableHomeMixin, MotionTimer
 from linkerbot_arm.polling import PollingPlan, _validate_polling_plan
@@ -235,26 +239,49 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
             self._require_connection()
             if mode not in (ControlMode.PP, ControlMode.CSP):
                 raise ValidationError("H75 supports PP and CSP only")
-            if self.is_moving() or any(m.enabled for m in self._motors):
-                raise StateError("Disable H75 before changing control mode")
-            self._control_mode = None  # a partial write must never look complete
-            for motor in self._motors:
-                motor.set_control_mode(mode)
-            self._control_mode = mode
+            self._write_control_mode_while_disabled(mode, self._read_drive_states())
+
+    def _read_drive_states(self) -> list[bool]:
+        return [motor._read_enabled() for motor in self._motors]
+
+    def _write_control_mode_while_disabled(self, mode, enabled):
+        if self.is_moving() or any(enabled):
+            raise StateError("Disable H75 before changing control mode")
+        self._control_mode = None  # a partial write must never look complete
+        for motor in self._motors:
+            motor.set_control_mode(mode)
+        self._control_mode = mode
 
     def enable(self) -> None:
+        """Enable from a confirmed disabled state; repeated enable is read-only."""
+        self._enable_checked()
+
+    def _enable_checked(self) -> bool:
         with self._motion_timer._lock:
             self._require_connection()
+            if getattr(self, "_enable_rollback_pending", False):
+                raise _EnableRollbackUnconfirmed("H75 enable rollback is unconfirmed; call disable before enabling")
+            enabled = self._read_drive_states()
+            if all(enabled):
+                modes = [motor._read_control_mode() for motor in self._motors]
+                if len(set(modes)) != 1:
+                    self._control_mode = None
+                    raise StateError("H75 drives report different modes; disable before configuring")
+                self._require_connection()
+                self._control_mode = modes[0]
+                return False
+            if any(enabled):
+                ids = [m._id for m, active in zip(self._motors, enabled) if active]
+                raise StateError(f"H75 is partially enabled (motor IDs {ids}); disable before enabling")
             if self.is_moving():
                 raise StateError("Cannot enable H75 during motion")
             # Invalidate a resume that is verifying drive state outside the lock.
             self._motion_timer.cancel()
             mode = self._control_mode or ControlMode.PP
+            attempted = []
             try:
-                if any(m.enabled for m in self._motors):
-                    self.disable()
                 self.reset_error()
-                self.set_control_mode(mode)
+                self._write_control_mode_while_disabled(mode, enabled)
                 if (
                     getattr(self._motion_timer, "_halted", False)
                     or self._has_cancelled_motion_target()
@@ -262,49 +289,58 @@ class H75(ArmMotionQueueMixin, CancellableHomeMixin, _ArmSnapshotMixin):
                     # Replace the old drive reference before enabling again.
                     # Explicit enable still leaves any software stop latched.
                     self._hold_measured_position()
-                for motor in self._motors:
+                for i, motor in enumerate(self._motors):
+                    # An enable can reach the drive even if its status read times out.
+                    attempted.append(i)
                     motor.enable()
                 for i in BRAKE_JOINT_INDICES:
                     self._motors[i].release_brake()
                 time.sleep(0.1)
                 self._require_connection()
-            except BaseException:
+            except BaseException as error:
                 self._control_mode = None
-                try:
-                    self.disable()
-                except BaseException:
-                    logger.exception(
-                        "H75 enable cleanup failed; check brakes and motor state"
-                    )
+                failures = self._disable_joints(attempted)
+                if failures:
+                    self._enable_rollback_pending = True
+                    self._pause_motion_targets()
+                if failures and isinstance(error, Exception):
+                    raise _EnableRollbackUnconfirmed(
+                        f"H75 enable failed: {error}; rollback unconfirmed: "
+                        + "; ".join(f"{joint}: {failure}" for joint, failure in failures)
+                    ) from error
                 raise
+            return True
+
+    def _disable_joints(self, indices):
+        errors = []
+        failed_brakes = set()
+        for i in BRAKE_JOINT_INDICES:
+            if i not in indices:
+                continue
+            try:
+                self._motors[i].lock_brake()
+            except BaseException as error:
+                failed_brakes.add(i)
+                errors.append((f"joint {i + 1} brake", error))
+                logger.error("H75 joint %d brake failed; skipping its disable: %s", i + 1, error)
+        for i in indices:
+            if i in failed_brakes:
+                continue
+            try:
+                self._motors[i].disable()
+            except BaseException as error:
+                errors.append((f"joint {i + 1} disable", error))
+                logger.error("H75 joint %d disable failed: %s", i + 1, error)
+        return errors
 
     def disable(self) -> None:
         with self._motion_timer._lock:
             was_halted = getattr(self._motion_timer, "_halted", False)
             self._pause_motion_targets()
-            errors = []
-            failed_brakes = set()
-            for i in BRAKE_JOINT_INDICES:
-                try:
-                    self._motors[i].lock_brake()
-                except BaseException as error:
-                    failed_brakes.add(i)
-                    errors.append(error)
-                    logger.error(
-                        "H75 joint %d brake failed; skipping its disable: %s",
-                        i + 1,
-                        error,
-                    )
-            for i, motor in enumerate(self._motors):
-                if i in failed_brakes:
-                    continue
-                try:
-                    motor.disable()
-                except BaseException as error:
-                    errors.append(error)
-                    logger.error("H75 joint %d disable failed: %s", i + 1, error)
+            errors = self._disable_joints(range(len(self._motors)))
             if errors:
-                raise errors[0]
+                raise errors[0][1]
+            self._enable_rollback_pending = False
             if not was_halted:
                 self._release_motion_targets()
 

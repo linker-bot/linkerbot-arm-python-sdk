@@ -131,6 +131,7 @@ def test_enable_reseeds_cancelled_pending_position(arm, monkeypatch):
 
         monkeypatch.setattr(motor, "disable", disabled)
         monkeypatch.setattr(motor, "enable", enabled)
+        monkeypatch.setattr(motor, "_read_enabled", lambda motor=motor: motor._enabled)
         monkeypatch.setattr(motor, "lock_brake", lambda: None)
         monkeypatch.setattr(motor, "release_brake", lambda: None)
         monkeypatch.setattr(motor, "set_control_mode", lambda mode: None)

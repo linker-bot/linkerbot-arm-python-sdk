@@ -105,6 +105,9 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                 "_modes_or_pp",
                 "_all_modes_are",
                 "_any_mode_is",
+                "_configure_modes",
+                "_read_drive_states",
+                "_enable_checked",
                 "_hold_mit_joint",
                 "_hold_position",
                 "_hold_joint",
@@ -143,7 +146,10 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                     "_start_combined_polling",
                     "_start_polling",
                 },
-                "A7liteMotor": {"_prepare_angle", "_prepare_mit", "_send_checked"},
+                "A7liteMotor": {
+                    "_prepare_angle", "_prepare_mit", "_send_checked",
+                    "_query_drive_state", "_confirm_drive_state", "_read_run_mode",
+                },
                 "MotorV2": {
                     "_poll_complete_state",
                     "_start_planned_polling",

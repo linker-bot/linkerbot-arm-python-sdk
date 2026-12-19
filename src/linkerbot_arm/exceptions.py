@@ -39,3 +39,7 @@ class ValidationError(LinkerbotError, _errors.ValidationError):
 
 class StateError(LinkerbotError, _errors.DeviceStateError):
     """Raised when the arm is not in a state allowing the operation."""
+
+
+class _EnableRollbackUnconfirmed(StateError):
+    """An enable was attempted and at least one rollback could not be verified."""

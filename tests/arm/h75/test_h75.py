@@ -89,7 +89,7 @@ def test_enable_and_brake_order(arm, monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("fail_at", [15, 21, 22])
+@pytest.mark.parametrize("fail_at", [14, 15, 21, 22])
 def test_partial_enable_attempts_brakes_and_disable_preserving_error(arm, fail_at):
     bus = arm._can_dispatcher
     send = bus.send
@@ -98,18 +98,21 @@ def test_partial_enable_attempts_brakes_and_disable_preserving_error(arm, fail_a
 
     def fail(message):
         nonlocal count
-        count += 1
-        if count == fail_at:
-            raise original
+        if bytes(message.data) != b"\x2b":
+            count += 1
+            if count == fail_at:
+                raise original
         send(message)
 
     bus.send = fail
     with pytest.raises(RuntimeError) as exc:
         arm.enable()
     assert exc.value is original
-    assert lifecycle_frames(arm)[-9:] == [(61, b"\xf4\x00"), (62, b"\xf4\x00")] + [
-        (mid, b"\x2a\x00") for mid in range(61, 68)
+    attempted = list(range(61, 61 + min(7, fail_at - 14)))
+    rollback = [(mid, b"\xf4\x00") for mid in attempted[:2]] + [
+        (mid, b"\x2a\x00") for mid in attempted
     ]
+    assert [item for item in lifecycle_frames(arm) if item[1] in (b"\xf4\x00", b"\x2a\x00")] == rollback
     assert all(not m.enabled for m in arm._motors)
 
 
@@ -131,16 +134,16 @@ def test_disable_attempts_other_joints_after_a_brake_failure(arm):
 
 def test_mode_requires_disabled_and_partial_write_becomes_unknown(arm):
     configure(arm)
-    arm._motors[0]._enabled = True
+    arm._can_dispatcher.enabled_by_id[61] = 1
     with pytest.raises(StateError, match="Disable"):
         arm.set_control_mode(ControlMode.CSP)
-    assert not frames(arm)
-    arm._motors[0]._enabled = False
+    assert not lifecycle_frames(arm)
+    arm._can_dispatcher.enabled_by_id[61] = 0
     bus = arm._can_dispatcher
     send = bus.send
 
     def fail(message):
-        if message.arbitration_id == 63:
+        if message.arbitration_id == 63 and message.data[0] == 0x07:
             raise RuntimeError("mode write failed")
         send(message)
 

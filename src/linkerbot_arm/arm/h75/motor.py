@@ -78,6 +78,7 @@ _COMBINED_STALE_AFTER_S = 0.10
 
 class InternalSensorType(IntEnum):
     ENABLED = 0x2B
+    CONTROL_MODE = 0x55
     ACCELERATION = 0x1D
     POSITION_KP = 0x19
     VELOCITY_KP = 0x17
@@ -258,6 +259,13 @@ class H75Motor:
         self._enabled = enabled
         return enabled
 
+    def _read_control_mode(self, timeout_s: float = 1.0) -> ControlMode:
+        raw = self._read_register(InternalSensorType.CONTROL_MODE, timeout_s)[0]
+        for mode, value in _CONTROL_MODE_MAP.items():
+            if value == raw:
+                return mode
+        raise StateError(f"{describe_motor(self._id)} reports unsupported mode 0x{raw:02X}")
+
     def _on_message(self, msg: can.Message) -> None:
         if (
             msg.arbitration_id != self._id
@@ -279,7 +287,10 @@ class H75Motor:
             if len(msg.data) not in (2, 3, 5, 8):
                 return
         elif (
-            cmd not in (InternalSensorType.HANDSHAKE, InternalSensorType.ENABLED)
+            cmd not in (
+                InternalSensorType.HANDSHAKE, InternalSensorType.ENABLED,
+                InternalSensorType.CONTROL_MODE,
+            )
             and len(msg.data) < 5
         ):
             return
