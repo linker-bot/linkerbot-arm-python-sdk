@@ -170,7 +170,9 @@ def drive_status(arm, bus):
     if isinstance(arm, A7lite):
         for motor in arm._motors:
             bus.lite_report(motor._id)
-    return arm.get_enable_state(timeout=0.01)
+    # A short timeout can expire before send on a coarse host clock, even
+    # with synchronous fake replies. These checks exercise reply contents.
+    return arm.get_enable_state(timeout=0.1)
 
 
 def test_read_only_status_disabled_enabled_and_partial(device):
@@ -233,7 +235,7 @@ def test_refused_enable_is_warning_and_measured_disabled(device, caplog):
     assert "motor 63" in caplog.text
     assert not arm._motors[2]._enabled
     assert all(motor._enabled for motor in arm._motors[3:])
-    assert arm.get_enable_state(timeout=0.01).state == "partial"
+    assert drive_status(arm, bus).state == "partial"
 
 
 def test_send_failure_still_raises(device):
@@ -374,6 +376,8 @@ def test_invalid_status_blocks_previously_enabled_joint(device):
     arm.enable()
     bus.invalid.add(63)
     assert drive_status(arm, bus).joints[2].enabled is None
+    cached = arm.get_enable_state(refresh=False).joints[2]
+    assert cached.enabled is None and cached.received_at is not None
     with pytest.raises(StateError, match="J3.*no confirmation"):
         arm.set_joint_angles({3: 0.15})
     arm.set_joint_angles({4: 0.15})
