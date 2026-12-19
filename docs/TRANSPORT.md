@@ -40,6 +40,20 @@ ROS2 环境按 [ROS2 接入](ROS2.md) 使用系统兼容的运动学依赖，安
 
 高层路径中的队列满仍抛 `queue.Full`，故障后发送抛 arm `CANError`，正常关闭后发送抛 `RuntimeError`。输入校验、生命周期及超时错误映射到 arm 的 `ValidationError`、`StateError`、`TimeoutError`。
 
+## 电机版本与序列号
+
+在已连接的电机驱动对象上按需读取诊断信息。这些 API 只执行单次查询，不使能电机，不修改驱动参数或保存 Flash。
+
+| 机型／关节 | 电机驱动 API | 返回值 |
+| --- | --- | --- |
+| A7 七轴、P7 J1–J5（蓝思） | `A7Motor.read_version()` | `firmware_version`、`hardware_version`，均为 `major.minor` 字符串 |
+| P7 J6–J7（泉智博） | `MotorV2.read_version()` | 十六进制 `firmware_version`，如 `0xEF260325`；`hardware_version` 为 `None` |
+| A7 Lite 七轴（灵足） | `A7liteMotor.read_version()` | `a.b.c.d` 形式的 `firmware_version`；`hardware_version` 为 `None` |
+| H75 七轴（苇熠） | `H75Motor.read_serial_number()` | 六字节序列号，编码为 12 位大写十六进制字符串 |
+
+四个方法均接受以秒为单位的 `timeout_s`（默认 1 秒）。无响应抛出 SDK `TimeoutError`；
+收到匹配但长度不足的载荷时抛出 `StateError`。这些是单电机 API，不参与周期反馈。
+
 ## 统一周期调度
 
 A7 的七关节查询共用一个周期线程；P7 的五个 V1 电机查询和两个 V2 电机心跳也共用

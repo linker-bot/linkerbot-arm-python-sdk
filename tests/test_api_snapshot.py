@@ -145,10 +145,12 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                     "_probe_current_feedback",
                     "_start_combined_polling",
                     "_start_polling",
+                    "read_version",
                 },
                 "A7liteMotor": {
                     "_prepare_angle", "_prepare_mit", "_send_checked",
                     "_query_drive_state", "_confirm_drive_state", "_read_run_mode",
+                    "read_version",
                 },
                 "MotorV2": {
                     "_poll_complete_state",
@@ -161,6 +163,7 @@ def test_pre_migration_api_snapshot_is_current() -> None:
                     "ensure_ptm_mode",
                     "set_torque_ref",
                     "set_position_kd",
+                    "read_version",
                 },
                 "P7": {
                     "set_angles",

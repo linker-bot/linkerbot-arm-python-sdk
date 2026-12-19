@@ -40,6 +40,7 @@ from linkerbot_arm.relay import DataRelay
 
 _MASTER_ID = 0xFD
 _REPORT_OFF = bytes.fromhex("0102030405060000")
+_APP_CODE_VERSION_INDEX = 0x1003
 
 
 class CommType(int, Enum):
@@ -377,6 +378,19 @@ class A7liteMotor:
 
     def _save_params(self) -> None:
         self._send_checked(CommType.Type22, b"\x01\x02\x03\x04\x05\x06\x07\x08")
+
+    def read_version(self, timeout_s: float = 1.0) -> dict[str, str | None]:
+        """Read Lingzu AppCodeVersion (Type17, index ``0x1003``) as ``a.b.c.d``."""
+        data = self._read_register(_APP_CODE_VERSION_INDEX, timeout_s)
+        if len(data) < 4:
+            raise StateError(
+                f"motor {self._id} AppCodeVersion reply too short ({len(data)} bytes)"
+            )
+        a, b, c, d = data[:4]
+        return {
+            "firmware_version": f"{a}.{b}.{c}.{d}",
+            "hardware_version": None,
+        }
 
     def check_alive(self, timeout_s: float = 0.02) -> bool:
         """Check if the motor responds on the CAN bus."""

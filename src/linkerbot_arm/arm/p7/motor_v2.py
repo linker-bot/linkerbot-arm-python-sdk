@@ -98,6 +98,7 @@ _FLASH_FRAME_FOOTER = 0x76
 _FLASH_CMD_READ = 0x04
 _FLASH_CMD_WRITE = 0x15
 _FLASH_INDEX_SAVE = 0x00
+_FLASH_INDEX_FIRMWARE_VERSION = 0x0A
 _FLASH_INDEX_CONTROL_MODE = 0x0B
 _FLASH_MODE_PTM = 2  # 0x02: Torque-Position Mixed (P-T-M)
 
@@ -854,6 +855,19 @@ class MotorV2:
     # ------------------------------------------------------------------ #
     # Flash parameter R/W (ID = 0x600 + motor_id)
     # ------------------------------------------------------------------ #
+
+    def read_version(self, timeout_s: float = 1.0) -> dict[str, str | None]:
+        """Read Motorevo Flash index 10 as a firmware version such as ``0xEF260325``."""
+        data = self._read_flash_param(_FLASH_INDEX_FIRMWARE_VERSION, timeout_s)
+        if len(data) < 4:
+            raise StateError(
+                f"motor {self._id} Firmware Version reply too short ({len(data)} bytes)"
+            )
+        raw = int.from_bytes(data[:4], "little", signed=False)
+        return {
+            "firmware_version": f"0x{raw:08X}",
+            "hardware_version": None,
+        }
 
     def _read_flash_param(self, index: int, timeout_s: float = 1.0) -> bytes:
         request = bytes(

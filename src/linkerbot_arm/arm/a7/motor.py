@@ -52,6 +52,7 @@ class InternalSensorType(IntEnum):
     VELOCITY_KP = 0x17
     VELOCITY_KI = 0x18
     HANDSHAKE = 0x01
+    R_VERSION = HANDSHAKE
     CONTROL_MODE = 0x55
 
 
@@ -466,6 +467,19 @@ Explicit float-register polling can still be used without these ranges.
                 "_velocity_ki",
             )
         )
+
+    def read_version(self, timeout_s: float = 1.0) -> dict[str, str]:
+        """Read Lansi firmware and hardware versions as ``major.minor`` strings."""
+        data = self._read_register(InternalSensorType.R_VERSION, timeout_s)
+        if len(data) < 4:
+            raise StateError(
+                f"motor {self._id} R_VERSION reply too short ({len(data)} bytes)"
+            )
+        sw_major, sw_minor, hw_major, hw_minor = data[:4]
+        return {
+            "firmware_version": f"{sw_major}.{sw_minor}",
+            "hardware_version": f"{hw_major}.{hw_minor}",
+        }
 
     def check_alive(self, timeout_s: float = 0.02) -> bool:
         try:

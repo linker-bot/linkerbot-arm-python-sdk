@@ -85,6 +85,7 @@ class InternalSensorType(IntEnum):
     VELOCITY_KI = 0x18
     # Weiyi handshake / heartbeat (A7 customized this to 0x01).
     HANDSHAKE = 0x00
+    SERIAL_NUMBER = 0x02
 
 
 class _ControlModeValue(int, Enum):
@@ -597,6 +598,16 @@ class H75Motor:
                 "_velocity_ki",
             )
         )
+
+    def read_serial_number(self, timeout_s: float = 1.0) -> str:
+        """Read the six-byte Weiyi actuator serial number as uppercase hex."""
+        data = self._read_register(InternalSensorType.SERIAL_NUMBER, timeout_s)
+        if len(data) < 6:
+            raise StateError(
+                f"{describe_motor(self._id)} SERIAL_NUMBER reply too short "
+                f"({len(data)} bytes)"
+            )
+        return data[:6].hex().upper()
 
     def check_alive(self, timeout_s: float = 0.02) -> bool:
         try:
