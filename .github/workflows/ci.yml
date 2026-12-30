@@ -11,7 +11,7 @@ on:
         type: string
         default: linker-bot
       dependency_ref:
-        description: Dependency branch, tag or commit (empty uses normal defaults)
+        description: Dependency branch, tag or commit (empty uses each repository's default branch)
         type: string
         default: ""
       full_matrix:
@@ -19,15 +19,27 @@ on:
         type: boolean
         default: false
       transport_ref:
-        description: Transport ref (empty uses snapshot; schedule uses main)
+        description: Transport ref (overrides dependency_ref)
         type: string
         default: ""
       hand_ref:
-        description: Hand ref (empty uses snapshot; schedule uses main)
+        description: Hand ref (overrides dependency_ref)
         type: string
         default: ""
       ros_ref:
-        description: linkerbot-arm-ros2-sdk branch, tag or commit (empty uses dependency_ref/main)
+        description: linkerbot-arm-ros2-sdk branch, tag or commit (overrides dependency_ref)
+        type: string
+        default: ""
+      transport_cpp_ref:
+        description: Transport C++ branch, tag or commit (overrides dependency_ref)
+        type: string
+        default: ""
+      hand_cpp_ref:
+        description: Hand C++ branch, tag or commit (overrides dependency_ref)
+        type: string
+        default: ""
+      arm_cpp_ref:
+        description: Arm C++ branch, tag or commit (overrides dependency_ref)
         type: string
         default: ""
   schedule:
@@ -46,29 +58,80 @@ defaults:
 
 env:
   CI_DEPENDENCY_OWNER: ${{ inputs.dependency_owner || 'linker-bot' }}
-  CI_DEPENDENCY_REF: ${{ inputs.dependency_ref || 'main' }}
   PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
   dependencies:
-    name: Resolve supported dependency revisions
+    name: Resolve SDK revisions for this run
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       refs: ${{ steps.refs.outputs.refs }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Read immutable compatibility snapshots
+      - name: Resolve each SDK once before starting the matrix
         id: refs
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+          INTERNAL_PR_BRANCH: ${{ github.event_name == 'pull_request' && github.repository == 'linker-bot/linkerbot-arm-python-sdk' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref || '' }}
+          TRANSPORT_REF: ${{ inputs.transport_ref || inputs.dependency_ref }}
+          HAND_REF: ${{ inputs.hand_ref || inputs.dependency_ref }}
+          TRANSPORT_CPP_REF: ${{ inputs.transport_cpp_ref || inputs.dependency_ref }}
+          HAND_CPP_REF: ${{ inputs.hand_cpp_ref || inputs.dependency_ref }}
+          ARM_CPP_REF: ${{ inputs.arm_cpp_ref || inputs.dependency_ref }}
+          ROS_REF: ${{ inputs.ros_ref || inputs.dependency_ref }}
         run: |
           python3 - <<'PYREFS'
           import json
           import os
-          from pathlib import Path
-          refs = json.loads(Path(".github/ci-dependencies.json").read_text())
+          import re
+          import subprocess
+
+          owner = os.environ["CI_DEPENDENCY_OWNER"]
+          branch = os.environ["INTERNAL_PR_BRANCH"]
+          if not re.fullmatch(r"[A-Za-z0-9_-]+", owner):
+              raise SystemExit("Invalid dependency owner")
+
+          def resolve(repo, ref):
+              if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+                  return ref.lower()
+              if not ref or ref == "HEAD":
+                  names = ["HEAD"]
+                  # Ask for both tips in one request. Only a missing branch
+                  # permits HEAD fallback; a failed Git request must stop CI.
+                  if not ref and branch.startswith("release/"):
+                      names.insert(0, f"refs/heads/{branch}")
+              elif ref.startswith("refs/"):
+                  names = [ref]
+              else:
+                  names = [f"refs/heads/{ref}", f"refs/tags/{ref}"]
+              url = f"{os.environ['GITHUB_SERVER_URL']}/{owner}/{repo}.git"
+              peeled = [name + "^{}" for name in names if name.startswith("refs/tags/")]
+              result = subprocess.check_output(
+                  ["git", "ls-remote", "--exit-code", url, *names, *peeled], text=True
+              )
+              tips = {name: sha for sha, name in (row.split() for row in result.splitlines())}
+              for name in names:
+                  if name in tips:
+                      return tips.get(name + "^{}", tips[name])
+              raise SystemExit(f"No exact ref found for {repo}")
+
+          refs = {}
+          for key, repo in (
+              ("transport", "linkerbot-transport"),
+              ("hand", "linkerbot-hand-python-sdk"),
+              ("transport_cpp", "linkerbot-transport-cpp"),
+              ("hand_cpp", "linkerbot-hand-cpp-sdk"),
+              ("arm_cpp", "linkerbot-arm-cpp-sdk"),
+              ("ros", "linkerbot-arm-ros2-sdk"),
+          ):
+              if key == "ros" and os.environ["GITHUB_EVENT_NAME"] not in ("schedule", "workflow_dispatch"):
+                  continue
+              sha = resolve(repo, os.environ[key.upper() + "_REF"])
+              if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                  raise SystemExit(f"Expected a full commit SHA for {repo}")
+              print(f"{repo}: {sha}")
+              refs[key] = sha
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write("refs=" + json.dumps(refs) + "\n")
           PYREFS
@@ -125,8 +188,13 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: ./.ci/transport/.github/actions/native-sources
+        with: &native-refs
+          dependency-owner: ${{ env.CI_DEPENDENCY_OWNER }}
+          transport-cpp-ref: ${{ fromJSON(needs.dependencies.outputs.refs).transport_cpp }}
+          hand-cpp-ref: ${{ fromJSON(needs.dependencies.outputs.refs).hand_cpp }}
+          arm-cpp-ref: ${{ fromJSON(needs.dependencies.outputs.refs).arm_cpp }}
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -181,8 +249,9 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: ./.ci/transport/.github/actions/native-sources
+        with: *native-refs
       - uses: mamba-org/setup-micromamba@v3
         with:
           environment-name: arm-ci
@@ -233,8 +302,9 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: ./.ci/transport/.github/actions/native-sources
+        with: *native-refs
       - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
@@ -269,38 +339,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  resolve-integration:
-    name: Resolve integration source revisions
-    needs: dependencies
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      transport_sha: ${{ steps.revisions.outputs.transport_sha }}
-      hand_sha: ${{ steps.revisions.outputs.hand_sha }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
-          path: .ci/transport
-          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-hand-python-sdk
-          path: .ci/hand
-          ref: ${{ inputs.hand_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).hand }}
-      - name: Pin dependency revisions for all integration jobs
-        id: revisions
-        run: |
-          for name in transport hand; do
-            revision=$(git -C ".ci/$name" rev-parse HEAD)
-            echo "${name}_sha=$revision" | tee -a "$GITHUB_OUTPUT"
-          done
-
   integration:
     name: Two hands and two arms integration (${{ matrix.os }}, Python ${{ matrix.python }})
-    needs: resolve-integration
+    needs: dependencies
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -318,14 +359,15 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ needs.resolve-integration.outputs.transport_sha }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-hand-python-sdk
           path: .ci/hand
-          ref: ${{ needs.resolve-integration.outputs.hand_sha }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).hand }}
       - uses: ./.ci/transport/.github/actions/native-sources
+        with: *native-refs
       - uses: ./.ci/transport/.github/actions/four-devices
         with:
           python-version: ${{ matrix.python }}
@@ -353,14 +395,15 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-arm-ros2-sdk
           path: .ci/ros
-          ref: ${{ inputs.ros_ref || env.CI_DEPENDENCY_REF }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).ros }}
       - uses: ./.ci/transport/.github/actions/native-sources
+        with: *native-refs
       - name: Build and test this SDK with latest ROS wrapper
         run: bash ".ci/ros/docker/verify.sh" "${{ matrix.ros }}" "$PWD" "$PWD/.ci/transport" "$PWD/reports/${{ matrix.ros }}"
       - uses: actions/upload-artifact@v7
